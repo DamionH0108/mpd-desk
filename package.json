@@ -1,0 +1,13 @@
+{
+  "name": "mpd-desk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MPD 控制台：读 mpd-control 台账的本地只读看板",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

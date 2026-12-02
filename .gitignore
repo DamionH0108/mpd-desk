@@ -1,0 +1,5 @@
+node_modules/
+.DS_Store
+# 控制台试写的简报草稿：是数据不是代码，里面有同事名字，只留本机
+drafts/
+dist/

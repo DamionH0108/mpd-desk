@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MPD 控制台</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <meta name="theme-color" content="#5b5bd6" />
+    <script>
+      // 先套上保存的主题，避免页面闪一下
+      try {
+        const t = JSON.parse(localStorage.getItem('mpd-desk:theme') || '"auto"');
+        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#/" aria-label="回到看板">
+        <span class="logo" aria-hidden="true">M</span>
+        <span class="brand-name">MPD 控制台</span>
+      </a>
+      <span class="pill" title="台账只读，不改 mpd-control 里的文件；只有审查台里的标记会写进总控笔记目录">只读</span>
+      <nav class="nav" aria-label="主导航">
+        <a href="#/" data-nav="inbox">等你处理</a>
+        <a href="#/board" data-nav="board">看板</a>
+      </nav>
+      <details class="pop-menu" id="newMenu">
+        <summary class="new-btn" title="在 Claude app 里为新需求开一个总控">新需求</summary>
+        <div class="pop" id="newPop"></div>
+      </details>
+      <div class="spacer"></div>
+      <span id="meta" class="meta"></span>
+      <label class="search">
+        <span id="searchIcon" class="search-icon"></span>
+        <input id="filter" type="search" placeholder="筛选单号、名称、仓库" autocomplete="off" />
+      </label>
+      <details class="pop-menu" id="notifyMenu">
+        <summary class="icon-btn" id="notifyBtn" title="通知与安装成桌面 app" aria-label="通知与安装成桌面 app"></summary>
+        <div class="pop pop-right" id="notifyPop"></div>
+      </details>
+      <button id="theme" class="icon-btn" type="button"></button>
+      <button id="refresh" class="icon-btn" type="button" title="刷新"></button>
+    </header>
+    <div id="banner"></div>
+    <div id="notices" aria-live="polite"></div>
+    <main id="app" aria-live="polite"></main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
