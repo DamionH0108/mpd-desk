@@ -10,6 +10,7 @@ import { loadAll, loadOne } from './lib/ledger.mjs';
 import { NOTES_ROOT, findNotesDir, reviewPages, resolveNoteFile, readMarks, writeMarks, marksFile } from './lib/notes.mjs';
 import { liveSessions, matchLive } from './lib/agents.mjs';
 import { buildStatus } from './lib/builds.mjs';
+import { annotateBasis } from './lib/basis.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
 const BUILD_STAGES = new Set(['开发中', '待测试', '测试中', '待上线']);
@@ -98,7 +99,7 @@ function reviewInfo(key) {
     key,
     notesDir: n.notes ? tilde(n.notes.dir) : null,
     notesHow: n.notes ? n.notes.how : `在 ${tilde(NOTES_ROOT)} 里没找到 ${key}-* 文件夹`,
-    pages: n.pages,
+    pages: n.notes ? annotateBasis(n.pages, n.notes.dir, n.one.ledger) : n.pages,
     marks: {
       file: n.notes ? tilde(marksFile(key, n.notes)) : null,
       exists: Boolean(marks),

@@ -167,6 +167,7 @@ const sortDemands = (a, b) => (PRI_RANK[a.priority] ?? 9) - (PRI_RANK[b.priority
 // 每张卡最多两句提示；有要处理的事才用强调色，没有就给一句平静的现状
 function signals(d) {
   const out = [];
+  if (d.sourceCheck && d.sourceCheck.changed) out.push({ text: '需求原文改过', hot: true });
   if (d.stageConflict) out.push({ text: '阶段记录不一致', hot: true });
   if (d.stageStale) out.push({ text: '台账分区没更新' });
   if (d.git && d.git.state === 'not-released' && d.stage === '已上线') out.push({ text: 'git：有分支没合进 master', hot: true });
@@ -181,7 +182,7 @@ function signals(d) {
   }
   return out.slice(0, 2);
 }
-const needsAction = (d) => d.stageConflict || d.testIssues.open > 0 || (d.release.pending > 0 && d.stage === '待上线');
+const needsAction = (d) => (d.sourceCheck && d.sourceCheck.changed) || d.stageConflict || d.testIssues.open > 0 || (d.release.pending > 0 && d.stage === '待上线');
 
 // ---------- 看板 ----------
 function progress(done, total, label) {
@@ -333,6 +334,7 @@ function card(d) {
     d.jira.mainStatus || sub.total ? h('div', { class: 'card-meta' }, d.jira.mainStatus ? h('span', null, '主单 ', h('b', null, d.jira.mainStatus)) : null, sub.total ? progress(sub.done, sub.total, '子单') : null) : null,
     sig.length ? h('div', { class: 'tags' }, sig.map((s) => h('span', { class: `tag ${s.hot ? 'hot' : ''}` }, s.text))) : null,
     liveLine(d),
+    muteOf(d.key) !== 'all' ? h('div', { class: 'mute-tag' }, MUTE_LABEL[muteOf(d.key)]) : null,
   );
 }
 
@@ -637,6 +639,26 @@ function needRow(n, d) {
   return li;
 }
 
+function muteSelect(key) {
+  const sel = h(
+    'select',
+    {
+      class: 'mute-select',
+      id: `mute-${key}`,
+      title: '这个需求要不要提醒你（只影响这台电脑）',
+      onchange: (e) => {
+        const v = e.target.value;
+        if (v === 'all') delete state.mute[key];
+        else state.mute[key] = v;
+        store.set('mute', state.mute);
+      },
+    },
+    Object.entries(MUTE_LABEL).map(([v, label]) => h('option', { value: v }, label)),
+  );
+  sel.value = muteOf(key);
+  return sel;
+}
+
 // 「回复总控」：把一段开头复制好，再在 Claude app 里打开这个需求的总控；你粘贴、写上答复，自己按发送
 function replyBtn(n, d) {
   const href = claudeHref(d.threads?.control?.sessionId);
@@ -866,6 +888,7 @@ function renderDetail(key, tab, ref) {
           'div',
           { class: 'links' },
           state.detail.data.review?.pages ? h('a', { class: 'link-btn review-btn', href: `#/${encodeURIComponent(key)}/review` }, '审查台', h('span', { class: 'tab-count' }, `${state.detail.data.review.pages} 份材料`)) : null,
+          muteSelect(d.key),
           openClaude(d.threads.control.sessionId, `打开总控${liveOf(d, d.threads.control.sessionId) ? `（${LIVE_LABEL[liveOf(d, d.threads.control.sessionId)] || liveOf(d, d.threads.control.sessionId)}）` : ''}`, liveOf(d, d.threads.control.sessionId), '总控'),
           links,
         )
@@ -891,7 +914,17 @@ function renderDetail(key, tab, ref) {
     : null;
 
   const stageNote = d.stageNote ? h('div', { class: `notice ${d.stageStale ? 'soft' : ''}` }, icon('alert'), h('div', null, d.stageNote, d.stageStale ? '。台账里的分区字段需要总控更新。' : '')) : null;
-  const parts = [crumbs, hero, stageNote, briefCard(d), toggle];
+  const sc = d.sourceCheck;
+  const sourceNote =
+    sc && sc.changed
+      ? h(
+          'div',
+          { class: 'notice' },
+          icon('alert'),
+          h('div', null, `需求原文在 ${sc.changedAt ? fmt(sc.changedAt) : '最近'}改过${sc.fields.length ? `（${sc.fields.join('、')}）` : ''}${sc.by ? `，改动人 ${sc.by}` : ''}，总控还没重新对齐：待定问题、决定和简报可能要跟着改。巡检查于 ${sc.checkedAt ? fmt(sc.checkedAt) : '—'}。`),
+        )
+      : null;
+  const parts = [crumbs, hero, sourceNote, stageNote, briefCard(d), toggle];
   if (fullOpen) parts.push(...fullLedger(key, tab, d, ledger, ctx, sub, threadsDone));
   app.replaceChildren(h('div', { class: 'detail' }, parts));
 
@@ -1112,6 +1145,10 @@ async function refresh() {
 const NATIVE = Boolean(window.__MPD_NATIVE__);
 if (!NATIVE && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 state.notify = { todo: true, ctlDone: true, build: true, ...store.get('notify', {}) };
+// 按需求设置通知：all 全部 / todo 只要新待办 / none 不接收。只存在这台电脑上
+state.mute = store.get('mute', {});
+const muteOf = (key) => state.mute[key] || 'all';
+const MUTE_LABEL = { all: '通知：全部', todo: '通知：只要新待办', none: '通知：不接收' };
 const openNeedsOf = (d) => (d.brief ? d.brief.needsYou.filter((n) => !n.settled) : []);
 let snapshot = null;
 
@@ -1155,11 +1192,11 @@ function detectChanges() {
   if (!state.list) return;
   const now = takeSnapshot(state.list);
   if (snapshot) {
-    if (state.notify.todo) for (const [k, v] of now.needs) if (!snapshot.needs.has(k)) notify(`${v.d.key} 有新待办`, v.n.do, `#/${encodeURIComponent(v.d.key)}`, `todo-${k}`);
+    if (state.notify.todo) for (const [k, v] of now.needs) if (!snapshot.needs.has(k) && muteOf(v.d.key) !== 'none') notify(`${v.d.key} 有新待办`, v.n.do, `#/${encodeURIComponent(v.d.key)}`, `todo-${k}`);
     if (state.notify.ctlDone)
       for (const [key, v] of now.ctl) {
         const before = snapshot.ctl.get(key);
-        if (before && before.st === 'busy' && v.st === 'idle') notify(`${key} 总控做完一轮`, `${cleanName(v.d.name)}：可以去看看了`, `#/${encodeURIComponent(key)}`, `ctl-${key}`);
+        if (before && before.st === 'busy' && v.st === 'idle' && muteOf(key) === 'all') notify(`${key} 总控做完一轮`, `${cleanName(v.d.name)}：可以去看看了`, `#/${encodeURIComponent(key)}`, `ctl-${key}`);
       }
   }
   snapshot = now;
@@ -1181,9 +1218,12 @@ async function loadBuilds() {
   if (buildSnap && state.notify.build) {
     for (const [k, g] of now) {
       if (buildSnap.has(k)) continue;
-      const hash = `#/${encodeURIComponent(g.keys[0])}`;
-      if (g.state === 'deployed') notify(`${g.repo} test 构建成功`, `含 ${g.keys.join('、')} 的代码，可以通知测试了`, hash, `build-${k}`);
-      if (g.state === 'failed') notify(`${g.repo} test 构建失败`, `含 ${g.keys.join('、')} 的代码；把流水线链接发给合并的执行线程`, hash, `build-${k}`);
+      // 只提醒没静音的需求；一次构建里都静音了就不提醒
+      const keys = g.keys.filter((key) => muteOf(key) === 'all');
+      if (!keys.length) continue;
+      const hash = `#/${encodeURIComponent(keys[0])}`;
+      if (g.state === 'deployed') notify(`${g.repo} test 构建成功`, `含 ${keys.join('、')} 的代码，可以通知测试了`, hash, `build-${k}`);
+      if (g.state === 'failed') notify(`${g.repo} test 构建失败`, `含 ${keys.join('、')} 的代码；把流水线链接发给合并的执行线程`, hash, `build-${k}`);
     }
   }
   buildSnap = now;

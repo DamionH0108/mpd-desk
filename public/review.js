@@ -14,7 +14,7 @@ export function createReview({ h, icon, app }) {
 
   // 标签：导读、报告、主线各一个；其他 md 材料合成一个「材料」标签
   function tabsOf(info) {
-    const tabs = info.pages.filter((p) => !isDoc(p.id)).map((p) => ({ id: p.id, label: p.label }));
+    const tabs = info.pages.filter((p) => !isDoc(p.id)).map((p) => ({ id: p.id, label: p.label, stale: p.basis && (p.basis.state === 'stale' || p.basis.state === 'diverged') }));
     const docs = info.pages.filter((p) => isDoc(p.id));
     if (docs.length) tabs.push({ id: 'docs', label: '材料', count: docs.length });
     return tabs;
@@ -304,6 +304,53 @@ export function createReview({ h, icon, app }) {
     );
   }
 
+  // 完成度：需求主线里的需求对照，每条需求做到哪、代码在哪
+  const PROGRESS_TONE = { 已完成: 'ok', 部分完成: 'warn', 需运行时确认: 'run', 不属于本仓库: 'muted', 没找到: 'bad' };
+  function progressPanel(page) {
+    const items = page.items || [];
+    const counts = new Map();
+    for (const it of items) counts.set(it.status || '未标状态', (counts.get(it.status || '未标状态') || 0) + 1);
+    const unmarked = counts.get('未标状态') || 0;
+    return h(
+      'div',
+      { class: 'progress-wrap' },
+      h(
+        'div',
+        { class: 'progress-sum' },
+        h('b', null, `需求对照 ${items.length} 条`),
+        [...counts].map(([s, n]) => h('span', { class: `pg-chip tone-${PROGRESS_TONE[s] || 'muted'}` }, `${s} ${n}`)),
+        h('span', { class: 'pg-src' }, `来自 ${page.path}`),
+      ),
+      unmarked
+        ? h('p', { class: 'section-tip' }, `${unmarked} 条还没标状态：这是独立读者早期的写法，只记了代码位置。按现在的规则，独立读者会给每条写「已完成 / 部分完成 / 需运行时确认 / 不属于本仓库 / 没找到」。`)
+        : null,
+      h(
+        'div',
+        { class: 'pg-table-wrap' },
+        h(
+          'table',
+          { class: 'pg-table' },
+          h('thead', null, h('tr', null, ['编号', '状态', '说明', '代码位置', '来源'].map((c) => h('th', null, c)))),
+          h(
+            'tbody',
+            null,
+            items.map((it) =>
+              h(
+                'tr',
+                null,
+                h('td', { class: 'mono' }, it.id),
+                h('td', null, it.status ? h('span', { class: `pg-chip tone-${PROGRESS_TONE[it.status] || 'muted'}` }, it.status) : h('span', { class: 'empty' }, '未标')),
+                h('td', null, it.text || h('span', { class: 'empty' }, '—'), it.note && it.text ? h('div', { class: 'pg-note' }, it.note) : null),
+                h('td', { class: 'pg-where' }, it.where.length ? it.where.map((w) => h('div', { class: 'mono' }, w)) : it.note && !it.text ? it.note : h('span', { class: 'empty' }, '—')),
+                h('td', null, it.source || h('span', { class: 'empty' }, '—')),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   function docsPanel() {
     const docs = rs.info.pages.filter((p) => isDoc(p.id));
     const view = h('div', { class: 'docs-view' });
@@ -338,6 +385,18 @@ export function createReview({ h, icon, app }) {
     return panel;
   }
 
+  // 这份材料基于哪个提交、分支之后又有几个提交：过期了才显示
+  function basisNote(page) {
+    const b = page && page.basis;
+    if (!b || (b.state !== 'stale' && b.state !== 'diverged')) return null;
+    const when = b.latestAt ? new Date(b.latestAt).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+    const text =
+      b.state === 'diverged'
+        ? `这份${page.label}基于 ${b.sha}（${b.repo}），但分支历史变了，这个提交已经不在分支上，内容可能对不上。`
+        : `这份${page.label}基于 ${b.sha}（${b.repo}），分支之后又有 ${b.ahead} 个提交，最新是「${b.latestSubject}」（${when}）。内容可能和现在的代码对不上。`;
+    return h('div', { class: 'basis-note', title: `基准来自：${b.from}` }, h('span', { class: 'basis-chip' }, '已过期'), h('span', null, text));
+  }
+
   function panelFor(tabId) {
     if (rs.panels.has(tabId)) return rs.panels.get(tabId);
     const body = rs.root.querySelector('.review-body');
@@ -348,12 +407,13 @@ export function createReview({ h, icon, app }) {
       if (page.kind === 'html') {
         const iframe = h('iframe', { class: 'review-frame', title: page.label, allow: 'clipboard-write' });
         hookFrame(iframe, page);
-        el = h('div', { class: 'review-panel frame-panel' }, iframe);
+        el = h('div', { class: 'review-panel frame-panel' }, basisNote(page), iframe);
         el._iframe = iframe;
         el._page = page;
       } else if (page.kind === 'gallery') el = h('div', { class: 'review-panel' }, galleryPanel(page));
+      else if (page.kind === 'progress') el = h('div', { class: 'review-panel' }, progressPanel(page));
       else {
-        el = h('div', { class: 'review-panel' });
+        el = h('div', { class: 'review-panel' }, basisNote(page));
         mdPanel(page).then((box) => el.append(box));
       }
     }
@@ -395,7 +455,7 @@ export function createReview({ h, icon, app }) {
     rs.tabsEl = h(
       'div',
       { class: 'tabs review-tabs', role: 'tablist' },
-      tabs.map((t) => h('button', { type: 'button', class: 'tab', role: 'tab', 'data-tab': t.id, onclick: () => go(t.id === 'docs' ? rs.doc || 'docs' : t.id) }, t.label, t.count ? h('span', { class: 'tab-count' }, String(t.count)) : null)),
+      tabs.map((t) => h('button', { type: 'button', class: 'tab', role: 'tab', 'data-tab': t.id, onclick: () => go(t.id === 'docs' ? rs.doc || 'docs' : t.id) }, t.label, t.count ? h('span', { class: 'tab-count' }, String(t.count)) : null, t.stale ? h('span', { class: 'tab-stale', title: '写完以后分支又有新提交，内容可能和现在的代码对不上' }, '已过期') : null)),
     );
     rs.statusEl = h('span', { class: 'review-status', title: info.marks.file ? `标记文件：${info.marks.file}` : '' });
     setStatus();
