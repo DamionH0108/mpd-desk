@@ -693,7 +693,7 @@ function replyBtn(n, d) {
 // 展开后：为什么要做、对应的原题和「没答复前的做法」、可以直接复制发出去的话
 function needDetail(n, d) {
   const items = (n.items || []).filter((it) => it.found && it.text);
-  if (!n.why && !items.length && !n.message) return null;
+  if (!n.why && !items.length && !n.message && !n.image) return null;
   const copyBtn = n.message
     ? h(
         'button',
@@ -721,6 +721,13 @@ function needDetail(n, d) {
     'div',
     { class: 'need-detail' },
     n.why ? h('p', { class: 'need-why' }, n.why) : null,
+    n.image
+      ? h(
+          'a',
+          { class: 'need-shot', href: `/notes/${encodeURIComponent(d.key)}/${n.image.split('/').map(encodeURIComponent).join('/')}`, target: '_blank', rel: 'noreferrer', title: '点开看大图' },
+          h('img', { src: `/notes/${encodeURIComponent(d.key)}/${n.image.split('/').map(encodeURIComponent).join('/')}`, alt: '关键截图', loading: 'lazy' }),
+        )
+      : null,
     items.length
       ? h(
           'ol',

@@ -86,11 +86,13 @@ node server.mjs
 
 ## 简报格式
 
+`image` 是可选的关键截图，写总控笔记目录里这个需求自己的 `<单号>-*` 文件夹下的路径，展开待办时显示。
+
 ```json
 {
   "brief": { "updatedAt": "2026-12-01 21:30", "now": "现状", "blocked": "卡在哪，没有写「无」", "next": "下一步" },
   "needsYou": [
-    { "ref": "Q19", "refs": ["Q19", "Q20"], "refField": "openQuestions", "do": "要你做的事", "who": "找谁", "due": "截止", "why": "为什么", "message": "可以直接发的话" }
+    { "ref": "Q19", "refs": ["Q19", "Q20"], "refField": "openQuestions", "do": "要你做的事", "who": "找谁", "due": "截止", "why": "为什么", "message": "可以直接发的话", "image": "<单号>-自测/media/关键截图.jpg" }
   ]
 }
 ```
