@@ -434,7 +434,8 @@ export function createReview({ h, icon, app }) {
     rs.current = tabId;
     if (panel._iframe) {
       const iframe = panel._iframe;
-      if (!iframe.getAttribute('src')) iframe.setAttribute('src', fileUrl(panel._page.path) + (anchor ? `#${encodeURIComponent(anchor)}` : ''));
+      // 地址带上页面的改动时间：重新生成后地址就变了，不会拿到缓存的旧页
+      if (!iframe.getAttribute('src')) iframe.setAttribute('src', `${fileUrl(panel._page.path)}?v=${encodeURIComponent(panel._page.mtime || '')}${anchor ? `#${encodeURIComponent(anchor)}` : ''}`);
       else frameGoto(iframe, anchor);
     }
     if (tabId === 'docs') {
