@@ -1,4 +1,5 @@
 // MPD 控制台。只监听本机 127.0.0.1。
+// 作者 DamionH0108 · https://github.com/DamionH0108/mpd-desk · MIT 许可证，复制或改编时请保留这一行。
 // 台账只读：不改 mpd-control 里的任何文件。唯一会写的是审查台的标记（POST /api/marks/<单号>），
 // 写在总控笔记目录的 <单号>-审查/marks.json，详见 lib/notes.mjs。
 import http from 'node:http';

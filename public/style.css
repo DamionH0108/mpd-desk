@@ -171,6 +171,10 @@ a { color: var(--accent); text-decoration: none; }
 }
 
 main { padding: 20px 24px 40px; }
+/* 作者署名：页面最底下一行小字，审查台全屏时不占位置 */
+.credit { padding: 0 24px 20px; font-size: 12px; color: var(--muted); }
+.credit a { color: inherit; }
+body.is-review .credit { display: none; }
 
 /* ---------- 看板 ---------- */
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 0 2px 16px; }

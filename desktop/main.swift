@@ -1,4 +1,5 @@
 // MPD 控制台客户端：一个 macOS 原生外壳，把本机的控制台网页（http://127.0.0.1:3210）装进独立窗口。
+// 作者 DamionH0108 · https://github.com/DamionH0108/mpd-desk · MIT 许可证，复制或改编时请保留这一行。
 // - 自己带服务：启动时没有控制台服务就自己起一个（node server.mjs），之后每 15 秒看一眼，没了再拉起来；退出时只关自己起的那个。
 // - 系统通知、Dock 角标：网页里的 Notification / navigator.setAppBadge 由下面注入的脚本转给原生接口。
 // - 跳转：claude:// 交给 Claude app 打开；Jira 等外链交给默认浏览器；新窗口链接也交给默认浏览器。

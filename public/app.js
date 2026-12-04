@@ -1,6 +1,7 @@
 import { createReview } from './review.js';
 
 // MPD 控制台前端：只读，从 /api 取台账摘要，渲染看板和需求详情。
+// 作者 DamionH0108 · https://github.com/DamionH0108/mpd-desk · MIT 许可证，复制或改编时请保留这一行。
 const STAGE_ORDER = ['开发中', '待测试', '测试中', '待上线', '已上线', '保留·勿归档', '未标注'];
 const STAGE_TONE = { 开发中: 'dev', 待测试: 'wait', 测试中: 'test', 待上线: 'ship', 已上线: 'done', '保留·勿归档': 'other', 未标注: 'other' };
 const PRI_RANK = { P00: 0, P0: 1, P1: 2, P2: 3, P3: 4 };
