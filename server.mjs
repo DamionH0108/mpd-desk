@@ -15,7 +15,7 @@ import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
 import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
 import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
-import { DRY_RUN_ONLY, authStatus, findGroups, findMember, groupBody, idemKey, keyNumber, sendToGroup, textHash } from './lib/dingtalk.mjs';
+import { DRY_RUN_ONLY, authStatus, findGroups, groupBody, groupMembers, idemKey, keyNumber, matchMember, sendToGroup, textHash } from './lib/dingtalk.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
 const BUILD_STAGES = new Set(['开发中', '待测试', '测试中', '待上线']);
@@ -339,29 +339,33 @@ async function dingtalk(req, res, key, action) {
     if (!found.ok) return send(res, 400, { error: found.error });
     const num = keyNumber(key);
     if (!found.groups.length) return send(res, 400, { error: `没找到群名里带【${num}】的钉钉群：建群或改群名时带上【${num}】，再点一次` });
-    const who = String(n.to || '').trim();
-    // 每个候选群里找一次要 @ 的人（一般只有一个群）
-    const atOf = async (g) => {
-      if (!who) return null;
-      const m = await findMember(g.cid, who);
+    const to = String(n.to || '').trim();
+    const who = String(n.who || '').trim();
+    const membersOf = async (g) => {
+      const m = await groupMembers(g.cid);
       if (!m.ok) throw new Error(m.error);
-      return m.member;
+      return m.members;
     };
     const hash = textHash(n.message);
     if (action === 'preview') {
+      // 每个候选群给出成员（只给名字和短哈希），默认选台账写的人：to，没写就看「找谁」
       const groups = [];
       for (const g of found.groups) {
-        const at = await atOf(g);
-        groups.push({ token: g.token, name: g.name, memberCount: g.memberCount, external: g.external, at: at ? at.name : '' });
+        const members = await membersOf(g);
+        const def = matchMember(members, to || who);
+        groups.push({ token: g.token, name: g.name, memberCount: g.memberCount, external: g.external, members: members.map((m) => ({ token: m.token, name: m.name })), at: def ? def.token : '' });
       }
-      return send(res, 200, { text: n.message, textHash: hash, to: who, groups, dryRunOnly: DRY_RUN_ONLY });
+      return send(res, 200, { text: n.message, textHash: hash, to, who, groups, dryRunOnly: DRY_RUN_ONLY });
     }
-    // 发送：正文要和预览时看到的一样，群要是按单号搜出来的那几个之一
+    // 发送：正文要和预览时看到的一样，群要是按单号搜出来的那几个之一，@ 的人要还在群里（你在面板里选的为准）
     if (String(body.textHash || '') !== hash) return send(res, 409, { error: '要发的话刚被总控改过，重新点一次看新内容' });
     const group = found.groups.find((g) => g.token === String(body.group || ''));
     if (!group) return send(res, 400, { error: '选的群不在搜索结果里，重新点一次' });
-    const at = await atOf(group);
-    if (String(body.at || '') !== (at ? at.name : '')) return send(res, 409, { error: '要 @ 的人和刚才看到的不一样，重新点一次' });
+    let at = null;
+    if (body.at) {
+      at = (await membersOf(group)).find((m) => m.token === String(body.at)) || null;
+      if (!at) return send(res, 409, { error: '要 @ 的人不在这个群里了，重新点一次' });
+    }
     const out = await sendToGroup({ group, text: n.message, atOpenId: at ? at.openId : '', idem: idemKey(key, n.ref, group.cid, groupBody(n.message, at ? at.openId : '')) });
     if (!out.ok) return send(res, 400, { error: out.error });
     const item = {

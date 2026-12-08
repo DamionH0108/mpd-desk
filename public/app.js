@@ -1146,7 +1146,7 @@ function dingParts(n, d, replyNote) {
     {
       class: 'reply-quick',
       type: 'button',
-      title: `以你本人身份发到群名带【${num}】的钉钉群${n.to ? `，并 @${n.to}` : ''}；发之前先给你看群和正文`,
+      title: `以你本人身份发到群名带【${num}】的钉钉群；发之前先给你看群、要 @ 的人和正文`,
       onclick: (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1168,12 +1168,27 @@ function dingParts(n, d, replyNote) {
       return;
     }
     let picked = pv.groups.length === 1 ? pv.groups[0] : null;
-    const atLine = h('div', { class: 'ding-hint' });
+    let atToken = picked ? picked.at : '';
     const shown = h('pre', { class: 'ding-text' });
+    // 「@ 谁」：列出所选群的成员，默认是台账写的人（to，没写就看「找谁」）；对不上就提示你自己选，也可以不 @
+    const atSelect = h('select', { class: 'ding-select', onchange: (e) => ((atToken = e.target.value), fillText()) });
+    const atNote = h('div', { class: 'ding-hint' });
+    const atRow = h('div', { class: 'ding-at' }, h('span', { class: 'ding-label' }, '@ 谁'), atSelect);
+    const atName = () => (picked && atToken ? (picked.members.find((m) => m.token === atToken) || {}).name || '' : '');
+    const fillText = () => {
+      const name = atName();
+      shown.textContent = `${name ? `@${name} ` : ''}${pv.text}`;
+      atNote.hidden = !atNote.textContent || Boolean(atToken);
+    };
     const fillPick = () => {
-      shown.textContent = `${picked && picked.at ? `@${picked.at} ` : ''}${pv.text}`;
-      atLine.className = pv.to && picked && !picked.at ? 'ding-warn' : 'ding-hint';
-      atLine.textContent = !pv.to ? '待办没写收件人，不 @ 人。' : !picked ? '' : picked.at ? `会 @${picked.at}。` : `群里没找到「${pv.to}」，这条不会 @ 人。`;
+      atRow.hidden = !picked;
+      atSelect.replaceChildren(h('option', { value: '' }, '不 @ 人'), ...(picked ? picked.members.map((m) => h('option', { value: m.token }, m.name)) : []));
+      atToken = picked ? picked.at : '';
+      atSelect.value = atToken;
+      const named = pv.to || pv.who;
+      atNote.className = named && picked && !picked.at && pv.who !== '你' ? 'ding-warn' : 'ding-hint';
+      atNote.textContent = !picked ? '' : picked.at ? '' : !named || named === '你' ? '待办没写收件人，要 @ 谁就选一下。' : `待办写的是「${named}」，群里对不上，选一下要 @ 谁。`;
+      fillText();
       sendBtn.disabled = !picked;
     };
     const groupLabel = (g) => [h('b', null, g.name), ` · ${g.memberCount} 人`, g.external ? h('span', { class: 'ding-ext', title: '外部群：群里可能有公司外的人' }, '外部群') : ''];
@@ -1194,7 +1209,8 @@ function dingParts(n, d, replyNote) {
     box.replaceChildren(
       h('div', { class: 'ding-label' }, '发到'),
       groups,
-      atLine,
+      atRow,
+      atNote,
       h('div', { class: 'ding-label' }, '正文'),
       shown,
       hint,
@@ -1206,7 +1222,7 @@ function dingParts(n, d, replyNote) {
       sendBtn.disabled = true;
       sendBtn.textContent = '正在发…';
       try {
-        const out = await dingPost(d.key, 'send', { ref: n.ref, do: n.do, group: picked.token, at: picked.at || '', textHash: pv.textHash });
+        const out = await dingPost(d.key, 'send', { ref: n.ref, do: n.do, group: picked.token, at: atToken || '', textHash: pv.textHash });
         (state.sent[d.key] ||= []).push(out.item);
         fillDone();
         close();
