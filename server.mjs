@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadAll, loadOne, parseCommits, progressOf, ownerOf, isOthers } from './lib/ledger.mjs';
+import { loadAll, loadOne, parseCommits, progressOf, ownerOf, isOthers, fastTrackTip } from './lib/ledger.mjs';
 import { NOTES_ROOT, findNotesDir, reviewPages, resolveNoteFile, readMarks, writeMarks, marksFile } from './lib/notes.mjs';
 import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
 import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
@@ -347,7 +347,7 @@ const server = http.createServer((req, res) => {
         const list = ledgers.get(it.key)?.ledger?.testIssues;
         return (Array.isArray(list) ? list : [])
           .filter((x) => x && typeof x === 'object' && String(x.gateId || '').trim() === it.id)
-          .map((r) => ({ id: String(r.id || r.gateId || ''), progress: progressOf(r) || '', progressAt: String(r.progressAt || ''), commits: parseCommits(r), owner: ownerOf(r), others: isOthers(r) }));
+          .map((r) => ({ id: String(r.id || r.gateId || ''), progress: progressOf(r) || '', progressAt: String(r.progressAt || ''), commits: parseCommits(r), owner: ownerOf(r), others: isOthers(r), fast: fastTrackTip(r) }));
       };
       const { rows, ...rest } = g;
       Object.assign(rest, g.exists ? arrangeGate(rows, linked) : { done: [], doneTotal: 0 });

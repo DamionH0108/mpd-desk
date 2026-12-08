@@ -744,6 +744,9 @@ body.is-review main { flex: 1; min-height: 0; display: flex; flex-direction: col
 .gate-cm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; }
 .gate-cm-label { color: var(--muted); font-size: 11.5px; }
 .cm-owner { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.cm-fast { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; font-size: 12px; color: var(--muted); cursor: help; }
+.fast-pill { display: inline-block; padding: 0 6px; border-radius: 99px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; color: var(--ok); background: var(--ok-soft); }
+.gate-issue .fast-pill { margin-left: 4px; }
 .gate-changes { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 2px; }
 .gate-change { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; row-gap: 1px; width: 100%; min-width: 0; padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
 .gate-change:hover { background: var(--hover); }
@@ -932,6 +935,7 @@ body.is-review main { flex: 1; min-height: 0; display: flex; flex-direction: col
 .step.now { color: #fff; background: var(--accent); font-weight: 600; }
 .step.now.closed { color: var(--text-2); background: var(--line); }
 .step.warn { color: var(--warn); background: var(--warn-soft); }
+.step.skip { color: var(--muted); text-decoration: line-through; }
 .commits { display: grid; gap: 4px; }
 .cm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .cm-sha { font-family: var(--mono); font-size: 12px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--accent); cursor: pointer; }

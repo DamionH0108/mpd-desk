@@ -41,7 +41,7 @@ const FIELD_LABEL = {
   impact: '影响', raisedAt: '提出时间', remaining: '剩余问题', checkedAt: '核对时间', movedAt: '移动时间', value: '值', current: '当前', rounds: '轮次', records: '记录', rule: '规则', closed: '关闭', apiDoc: '接口文档', points: '要点', round: '轮次', range: '范围', inTest: '已进 test', latestHead: '最新提交', latestComment: '最新评论', files: '文件', keys: '存储键', session: '会话',
   regenOrder: '重新生成顺序', backups: '备份', usage: '用量', output: '产出', trigger: '触发', report: '报告', total: '总数', frontendSubtask: '前端子单', devChecklist: '开发清单', readyForTest: '提测', jiraSync: 'jira-sync', ruleChange: '规则变更', doneCheck: '完成核对', groupId: '分组 id', groupName: '分组名', stageSection: '分区记录', stageBeforeRework: '返工前阶段',
 };
-Object.assign(FIELD_LABEL, { progress: '进度', progressAt: '进度更新', notified: '已通知' });
+Object.assign(FIELD_LABEL, { progress: '进度', progressAt: '进度更新', notified: '已通知', fastTrack: '自动进 test', head: '提交', lines: '行数', checks: '检查', review: '审查', revertedAt: '撤回时间' });
 const PEOPLE_LABEL = { assignee: '经办人', reporter: '报告人', requester: '提需求', server: '服务端', frontend: '前端', client: '客户端', tester: '测试', productAcceptance: '产品验收', demoAuthor: 'demo 作者', ui: 'UI', product: '产品' };
 
 const $ = (id) => document.getElementById(id);
@@ -698,14 +698,33 @@ function deliveryNote(progress, commits) {
   return '';
 }
 
+// 小修复自动进 test（MPD 规则 test-issues.md 第 9 条）：和 lib/ledger.mjs 的 fastTrackTip 同一份写法
+const fastTrackTip = (r) => {
+  const f = r && typeof r === 'object' && r.fastTrack && typeof r.fastTrack === 'object' ? r.fastTrack : null;
+  if (!f || String(f.revertedAt || '').trim()) return '';
+  const s = (v) => (v == null ? '' : String(v));
+  return [
+    '小修复自动进 test：总控按规则核对过，直接合进了 develop、test，没等你审',
+    f.at && `时间 ${s(f.at)}`,
+    f.head && `提交 ${s(f.head)}`,
+    (f.files || f.lines) && `改动 ${s(f.files) || '?'} 个文件、${s(f.lines) || '?'} 行`,
+    f.checks && `检查 ${s(f.checks)}`,
+    f.scope && `范围 ${s(f.scope)}`,
+    f.review && `审查 ${s(f.review)}`,
+    '要撤回在总控说',
+  ].filter(Boolean).join('\n');
+};
+
 function issueDelivery(r) {
   const p = progressOf(r);
   const commits = parseCommits(r);
+  const fast = fastTrackTip(r);
   let steps;
   if (p === '待你定' || p === '不修') steps = h('div', { class: 'steps' }, h('span', { class: `step now ${p === '不修' ? 'closed' : ''}` }, p));
   else if (p) {
     const i = STEPS.indexOf(p);
-    steps = h('div', { class: 'steps', title: '交付进度：总控按证据一步步更新' }, STEPS.map((x, k) => h('span', { class: `step ${k < i ? 'done' : k === i ? 'now' : ''}` }, x)));
+    // 小修复跳过了「待你审」：这一格划掉，不算你审过
+    steps = h('div', { class: 'steps', title: '交付进度：总控按证据一步步更新' }, STEPS.map((x, k) => (fast && x === '待你审' && k < i ? h('span', { class: 'step skip', title: '小修复，没等你审就合了' }, x) : h('span', { class: `step ${k < i ? 'done' : k === i ? 'now' : ''}` }, x))));
   } else if (r.progress != null && r.progress !== '') steps = h('div', { class: 'steps' }, h('span', { class: 'step warn' }, `进度写法不认识：${str(r.progress)}`));
   else steps = null;
   const list = commits.length
@@ -726,8 +745,9 @@ function issueDelivery(r) {
   // 别人修的（MPD 规则 test-issues.md 第 8 条）：提交在对方仓库，台账不记
   const owner = str(r.owner).trim();
   const ownerNote = owner && !/前端/.test(owner) && !commits.length ? h('p', { class: 'cm-owner' }, `${owner}修，提交不记在我们台账`) : null;
+  const fastNote = fast ? h('p', { class: 'cm-fast', title: fast }, h('span', { class: 'fast-pill' }, '自动进 test'), '小修复，总控核对后直接合的，没等你审') : null;
   if (!steps && !list && !ownerNote) return null;
-  return h('div', { class: 'delivery' }, steps, list, ownerNote, note);
+  return h('div', { class: 'delivery' }, steps, fastNote, list, ownerNote, note);
 }
 
 // 查到结果后只换提交状态和提示，不重画页面
@@ -1857,7 +1877,14 @@ function gateIssues(it, key) {
     h(
       'span',
       { class: 'gate-issues' },
-      issues.map((x) => h('a', { class: 'gate-issue', href: `#/${encodeURIComponent(key)}/${tabOf('testIssues')}/${encodeURIComponent(x.id)}`, title: `需求台账里的测试问题 ${x.id}${x.progress ? `：${x.progress}` : ''}${x.owner ? `（${x.owner}修）` : ''}`, onclick: () => ($('gateMenu').open = false) }, `${x.id}${x.progress ? ` ${x.progress}` : ''}`)),
+      issues.map((x) =>
+        h(
+          'a',
+          { class: 'gate-issue', href: `#/${encodeURIComponent(key)}/${tabOf('testIssues')}/${encodeURIComponent(x.id)}`, title: `需求台账里的测试问题 ${x.id}${x.progress ? `：${x.progress}` : ''}${x.owner ? `（${x.owner}修）` : ''}${x.fast ? `\n\n${x.fast}` : ''}`, onclick: () => ($('gateMenu').open = false) },
+          `${x.id}${x.progress ? ` ${x.progress}` : ''}`,
+          x.fast ? h('span', { class: 'fast-pill' }, '自动进 test') : null,
+        ),
+      ),
     ),
   );
 }
