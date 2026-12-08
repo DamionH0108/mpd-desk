@@ -1,16 +1,19 @@
 // MPD 控制台。只监听本机 127.0.0.1。
 // 作者 DamionH0108 · https://github.com/DamionH0108/mpd-desk · MIT 许可证，复制或改编时请保留这一行。
-// 台账只读：不改 mpd-control 里的任何文件。唯一会写的是审查台的标记（POST /api/marks/<单号>），
-// 写在总控笔记目录的 <单号>-审查/marks.json，详见 lib/notes.mjs。
+// 台账只读：不改 mpd-control 里的任何文件。会写的只有两样：审查台的标记（POST /api/marks/<单号>），
+// 写在总控笔记目录的 <单号>-审查/marks.json，详见 lib/notes.mjs；控制台里写给总控的答复记录（POST /api/replies/<单号>），
+// 写在本目录的 replies/<单号>.json，答复里贴的截图放在 replies/<单号>/（都只在本机，不进版本库）。
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadAll, loadOne } from './lib/ledger.mjs';
+import { loadAll, loadOne, parseCommits, progressOf, ownerOf, isOthers } from './lib/ledger.mjs';
 import { NOTES_ROOT, findNotesDir, reviewPages, resolveNoteFile, readMarks, writeMarks, marksFile } from './lib/notes.mjs';
-import { liveSessions, matchLive } from './lib/agents.mjs';
-import { buildStatus } from './lib/builds.mjs';
+import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
+import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
+import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
@@ -20,6 +23,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(here, 'public');
 // 控制台试写的简报草稿（台账里没有 brief 时才用），只在 mpd-desk 里，不写进台账
 const DRAFTS = path.join(here, 'drafts');
+const REPLIES = process.env.MPD_REPLIES_DIR || path.join(here, 'replies');
 const PORT = Number(process.env.MPD_DESK_PORT || 3210);
 const CONTROL = process.env.MPD_CONTROL_DIR || path.join(os.homedir(), 'LocalWork', 'Projects', 'mpd-control');
 const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -179,6 +183,112 @@ async function saveMarks(req, res, key) {
   }
 }
 
+// ---------- 答复记录：控制台里写给总控的答复，只追加不改 ----------
+const KEY_RE = /^[A-Za-z][A-Za-z0-9_-]{0,40}$/;
+// 答复里的截图：页面一贴上就传上来，存成 replies/<单号>/<随机名>.<扩展名>；发给总控的话里写它的绝对路径，总控用 Read 打开
+const IMG_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+const IMG_NAME = /^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/;
+const imgDir = (key) => path.join(REPLIES, key);
+function readBuffer(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new Error('截图太大（最多 15 MB）'));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+async function saveReplyImage(req, res, key) {
+  if (!ORIGINS.has(req.headers.origin || '')) return send(res, 403, { error: '只接受控制台自己页面的请求' });
+  if (!KEY_RE.test(key)) return send(res, 400, { error: '单号格式不对' });
+  const ext = IMG_EXT[String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()];
+  if (!ext) return send(res, 415, { error: '只收 PNG、JPG、GIF、WebP 截图' });
+  try {
+    const buf = await readBuffer(req, 15 * 1024 * 1024);
+    if (!buf.length) return send(res, 400, { error: '截图是空的' });
+    const name = `${crypto.randomUUID()}.${ext}`;
+    fs.mkdirSync(imgDir(key), { recursive: true });
+    fs.writeFileSync(path.join(imgDir(key), name), buf);
+    return send(res, 200, { name, path: path.join(imgDir(key), name) });
+  } catch (e) {
+    return send(res, 400, { error: e.message });
+  }
+}
+// 贴了又删掉、或者最后没发出去的截图：一天后在下次保存答复时清掉
+function pruneImages(key, list) {
+  const used = new Set(list.flatMap((r) => r.images || []));
+  let names = [];
+  try {
+    names = fs.readdirSync(imgDir(key));
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const file = path.join(imgDir(key), name);
+    try {
+      if (IMG_NAME.test(name) && !used.has(name) && Date.now() - fs.statSync(file).mtimeMs > 864e5) fs.unlinkSync(file);
+    } catch {}
+  }
+}
+function readReplies(key) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(REPLIES, `${key}.json`), 'utf8'));
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+function allReplies() {
+  const out = {};
+  let names = [];
+  try {
+    names = fs.readdirSync(REPLIES);
+  } catch {
+    return out;
+  }
+  for (const f of names) {
+    const m = /^(.+)\.json$/.exec(f);
+    if (m && KEY_RE.test(m[1])) out[m[1]] = readReplies(m[1]);
+  }
+  return out;
+}
+async function saveReply(req, res, key) {
+  if (!ORIGINS.has(req.headers.origin || '')) return send(res, 403, { error: '只接受控制台自己页面的请求' });
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: '只接受 JSON' });
+  if (!KEY_RE.test(key)) return send(res, 400, { error: '单号格式不对' });
+  try {
+    const body = JSON.parse(await readBody(req, 256 * 1024));
+    const images = (Array.isArray(body.images) ? body.images : []).map(String).filter((n) => IMG_NAME.test(n) && fs.existsSync(path.join(imgDir(key), n))).slice(0, 20);
+    const answer = String(body.answer || '').trim() || (images.length ? '（见截图）' : '');
+    if (!answer) return send(res, 400, { error: '答复是空的' });
+    const item = {
+      id: crypto.randomUUID(),
+      at: new Date().toISOString(),
+      refs: (Array.isArray(body.refs) ? body.refs : []).map(String).slice(0, 20),
+      field: String(body.field || ''),
+      do: String(body.do || '').slice(0, 2000),
+      answer: answer.slice(0, 20000),
+      images,
+    };
+    const list = readReplies(key);
+    list.push(item);
+    fs.mkdirSync(REPLIES, { recursive: true });
+    const file = path.join(REPLIES, `${key}.json`);
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(list, null, 2));
+    fs.renameSync(`${file}.tmp`, file);
+    pruneImages(key, list);
+    return send(res, 200, { item });
+  } catch (e) {
+    return send(res, 400, { error: e.message });
+  }
+}
+
 const server = http.createServer((req, res) => {
   // 只认本机地址访问，防止别的网站借 DNS 重绑定读本机文件
   if (!HOSTS.has(req.headers.host || '')) return send(res, 403, { error: '只能用 127.0.0.1 或 localhost 访问' });
@@ -186,7 +296,20 @@ const server = http.createServer((req, res) => {
 
   const mk = /^\/api\/marks\/([^/]+)$/.exec(url.pathname);
   if (req.method === 'POST' && mk) return void saveMarks(req, res, decodeURIComponent(mk[1]));
-  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: '只支持 GET（审查标记除外）' });
+  const rp = /^\/api\/replies\/([^/]+)$/.exec(url.pathname);
+  if (req.method === 'POST' && rp) return void saveReply(req, res, decodeURIComponent(rp[1]));
+  const ri = /^\/api\/replies\/([^/]+)\/images$/.exec(url.pathname);
+  if (req.method === 'POST' && ri) return void saveReplyImage(req, res, decodeURIComponent(ri[1]));
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: '只支持 GET（审查标记和答复记录除外）' });
+  if (url.pathname === '/api/replies') return send(res, 200, allReplies());
+  const rg = /^\/api\/replies\/([^/]+)\/images\/([^/]+)$/.exec(url.pathname);
+  if (rg) {
+    const key = decodeURIComponent(rg[1]);
+    const name = decodeURIComponent(rg[2]);
+    const file = KEY_RE.test(key) && IMG_NAME.test(name) ? path.join(imgDir(key), name) : null;
+    if (!file || !fs.existsSync(file)) return send(res, 404, { error: '找不到这张截图' });
+    return sendFile(req, res, file);
+  }
 
   if (url.pathname === '/api/demands') {
     return void (async () => {
@@ -211,12 +334,52 @@ const server = http.createServer((req, res) => {
     return void liveSessions().then((live) => send(res, 200, { ...one, summary: withLive(one.summary, live), live: liveMeta(live), review: r ? { pages: r.pages.length } : null }));
   }
 
+  // 测试门卡：转发台账里没关的条目，和门卡会话开没开着（按标题对上，重名的不给）
+  if (url.pathname === '/api/gate') {
+    return void liveSessions().then(async (live) => {
+      const g = readGate();
+      // 每条按门卡编号找需求台账 testIssues 里 gateId 相同的条目（一条转发可能被总控拆成几条）：带上编号、进度、修复提交，
+      // 门卡台账落后时按进度显示，都测试通过或不修了就算结束
+      const ledgers = new Map();
+      const linked = (it) => {
+        if (!/^[A-Z][A-Z0-9]+-\d+$/.test(it.key)) return [];
+        if (!ledgers.has(it.key)) ledgers.set(it.key, loadOne(CONTROL, it.key, DRAFTS));
+        const list = ledgers.get(it.key)?.ledger?.testIssues;
+        return (Array.isArray(list) ? list : [])
+          .filter((x) => x && typeof x === 'object' && String(x.gateId || '').trim() === it.id)
+          .map((r) => ({ id: String(r.id || r.gateId || ''), progress: progressOf(r) || '', progressAt: String(r.progressAt || ''), commits: parseCommits(r), owner: ownerOf(r), others: isOthers(r) }));
+      };
+      const { rows, ...rest } = g;
+      Object.assign(rest, g.exists ? arrangeGate(rows, linked) : { done: [], doneTotal: 0 });
+      // 面板按「改一次列一次」列改动：每个提交补上说明和时间（本机 git，不查流水线）
+      const all = [...(rest.items || []), ...(rest.done || [])].flatMap((it) => it.commits || []);
+      const briefs = all.length ? await commitBriefs(all) : {};
+      for (const c of all) Object.assign(c, briefs[c.raw] || {});
+      const same = live.ok ? live.sessions.filter((s) => normTitle(s.name) === normTitle(GATE_TITLE)) : [];
+      send(res, 200, { ...rest, ledger: tilde(GATE_LEDGER), title: GATE_TITLE, live: live.ok ? (same.length === 1 ? same[0].status || 'open' : same.length ? 'many' : 'closed') : null });
+    });
+  }
+
   if (url.pathname === '/api/builds') {
     return void (async () => {
       const { demands } = loadAll(CONTROL, DRAFTS);
       const active = demands.filter((d) => BUILD_STAGES.has(d.summary.stage)).map((d) => ({ key: d.summary.key, name: d.summary.name, stage: d.summary.stage, projects: d.data.projects }));
       send(res, 200, await buildStatus(active));
     })();
+  }
+
+  // 测试问题的修复提交到哪了：本机 git 看进没进 origin/test，glab 看 test 流水线部署没有（只读，不 fetch）
+  const iq = /^\/api\/issues\/([^/]+)$/.exec(url.pathname);
+  if (iq) {
+    const one = loadOne(CONTROL, decodeURIComponent(iq[1]), DRAFTS);
+    if (!one) return send(res, 404, { error: '没有这个需求的台账' });
+    const issues = Array.isArray(one.ledger.testIssues) ? one.ledger.testIssues : [];
+    return void deliveryFor(issues.flatMap(parseCommits)).then((commits) => send(res, 200, { at: new Date().toISOString(), commits }));
+  }
+
+  // 一次提交的 diff：/api/diff?repo=<仓库目录名>&sha=<提交号>，用本机仓库 git show，没推送的提交也能看
+  if (url.pathname === '/api/diff') {
+    return void commitDiff(url.searchParams.get('repo') || '', url.searchParams.get('sha') || '').then((r) => send(res, r.ok ? 200 : 400, r));
   }
 
   const rv = /^\/api\/review\/([^/]+)$/.exec(url.pathname);

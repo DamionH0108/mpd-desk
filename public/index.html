@@ -23,7 +23,7 @@
         <span class="logo" aria-hidden="true">M</span>
         <span class="brand-name">MPD 控制台</span>
       </a>
-      <span class="pill" title="台账只读，不改 mpd-control 里的文件；只有审查台里的标记会写进总控笔记目录">只读</span>
+      <span class="pill" title="台账只读，不改 mpd-control 里的文件；只有审查台里的标记会写进总控笔记目录，答复记录存在控制台自己的 replies 目录">只读</span>
       <nav class="nav" aria-label="主导航">
         <a href="#/" data-nav="inbox">等你处理</a>
         <a href="#/board" data-nav="board">看板</a>
@@ -31,6 +31,10 @@
       <details class="pop-menu" id="newMenu">
         <summary class="new-btn" title="在 Claude app 里为新需求开一个总控">新需求</summary>
         <div class="pop" id="newPop"></div>
+      </details>
+      <details class="pop-menu" id="gateMenu">
+        <summary class="gate-btn" id="gateBtn" title="把测试提的问题交给门卡，看还有哪些没结束">测试门卡<span class="gate-count" id="gateCount" hidden></span></summary>
+        <div class="pop pop-gate" id="gatePop"></div>
       </details>
       <div class="spacer"></div>
       <span id="meta" class="meta"></span>

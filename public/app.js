@@ -41,6 +41,7 @@ const FIELD_LABEL = {
   impact: '影响', raisedAt: '提出时间', remaining: '剩余问题', checkedAt: '核对时间', movedAt: '移动时间', value: '值', current: '当前', rounds: '轮次', records: '记录', rule: '规则', closed: '关闭', apiDoc: '接口文档', points: '要点', round: '轮次', range: '范围', inTest: '已进 test', latestHead: '最新提交', latestComment: '最新评论', files: '文件', keys: '存储键', session: '会话',
   regenOrder: '重新生成顺序', backups: '备份', usage: '用量', output: '产出', trigger: '触发', report: '报告', total: '总数', frontendSubtask: '前端子单', devChecklist: '开发清单', readyForTest: '提测', jiraSync: 'jira-sync', ruleChange: '规则变更', doneCheck: '完成核对', groupId: '分组 id', groupName: '分组名', stageSection: '分区记录', stageBeforeRework: '返工前阶段',
 };
+Object.assign(FIELD_LABEL, { progress: '进度', progressAt: '进度更新', notified: '已通知' });
 const PEOPLE_LABEL = { assignee: '经办人', reporter: '报告人', requester: '提需求', server: '服务端', frontend: '前端', client: '客户端', tester: '测试', productAcceptance: '产品验收', demoAuthor: 'demo 作者', ui: 'UI', product: '产品' };
 
 const $ = (id) => document.getElementById(id);
@@ -78,8 +79,8 @@ function h(tag, attrs, ...children) {
     if (k === 'class') el.className = v;
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'href') {
-      // 只放行外链、页内地址、审查材料（/notes/…）和 Claude app 的会话深链
-      if (/^(https?:\/\/|#|\/notes\/)/.test(v) || /^claude:\/\/claude\.ai\/epitaxy\/local_[0-9a-f-]+$/.test(v)) el.setAttribute('href', v);
+      // 只放行外链、页内地址、审查材料（/notes/…）、答复里的截图（/api/replies/…）和 Claude app 的会话深链
+      if (/^(https?:\/\/|#|\/notes\/|\/api\/replies\/)/.test(v) || /^claude:\/\/claude\.ai\/epitaxy\/local_[0-9a-f-]+$/.test(v)) el.setAttribute('href', v);
     } else el.setAttribute(k, v === true ? '' : v);
   }
   for (const c of children.flat(Infinity)) {
@@ -172,8 +173,17 @@ function signals(d) {
   if (d.stageConflict) out.push({ text: '阶段记录不一致', hot: true });
   if (d.stageStale) out.push({ text: '台账分区没更新' });
   if (d.git && d.git.state === 'not-released' && d.stage === '已上线') out.push({ text: 'git：有分支没合进 master', hot: true });
-  if (d.testIssues.open) out.push({ text: `${d.testIssues.open} 个测试问题`, hot: true });
+  const ti = d.testIssues;
+  if (ti.open) out.push({ text: `${ti.open} 个测试问题没修`, hot: true });
+  // 别人修的（服务端、产品…）还没修好：等别人，不是我们的事，不标橙
+  if (ti.others) out.push({ text: `${ti.others} 个等别人修` });
+  // 已部署到 test、还没告诉测试的：这一步是你的事（发消息），所以标出来
+  if (ti.built && d.stage !== '已上线') out.push({ text: `${ti.built} 个已上 test，该告诉测试了`, hot: true });
   if (d.questions.open) out.push({ text: `${d.questions.open} 个问题没定` });
+  if (ti.fixed && d.stage !== '已上线') out.push({ text: `${ti.fixed} 个修好未进 test` });
+  if (ti.inTest && d.stage !== '已上线') out.push({ text: `${ti.inTest} 个已进 test 等构建` });
+  // 已上线的需求不再提等复测（台账里常是没更新的旧状态）
+  if (ti.retest && d.stage !== '已上线') out.push({ text: `${ti.retest} 个等测试复测` });
   if (d.release.pending) out.push({ text: `上线前还有 ${d.release.pending} 件事`, hot: d.stage === '待上线' });
   if (!out.length) {
     const n = d.threads.execution.length;
@@ -183,7 +193,7 @@ function signals(d) {
   }
   return out.slice(0, 2);
 }
-const needsAction = (d) => (d.sourceCheck && d.sourceCheck.changed) || d.stageConflict || d.testIssues.open > 0 || (d.release.pending > 0 && d.stage === '待上线');
+const needsAction = (d) => (d.sourceCheck && d.sourceCheck.changed) || d.stageConflict || d.testIssues.open > 0 || (d.testIssues.built > 0 && d.stage !== '已上线') || (d.release.pending > 0 && d.stage === '待上线');
 
 // ---------- 看板 ----------
 function progress(done, total, label) {
@@ -324,14 +334,22 @@ function openClaude(id, label, status, who) {
   return h('a', { class: 'link-btn open-claude', href, title: `在 Claude app 里打开${who || '这个会话'}` }, status ? h('span', { class: `live-dot dot-${status}`, 'aria-hidden': 'true' }) : null, label);
 }
 
+// 返工中的需求：提测过，测试提了问题挪回开发中；我们的修复进 test 构建成功、自测完就离开开发中，不等测试复测（MPD 规则 sidebar-stages.md，2026-12-07）
+const reworkPill = (d) =>
+  d.reworkFrom ? h('span', { class: 'rework', title: `已提测过，测试提了问题，挪回开发中返工；我们的修复进 test 构建成功、自测完，剩下的只等测试或别人时，就离开开发中，按当时情况去待测试或测试中，不等测试复测` }, `返工中 · 原在${d.reworkFrom}`) : null;
+
+// 列宽：有卡片的列宽些，空列窄些，把地方让给要看的列（窄屏改成一列一行时 CSS 不用这个）
+const boardCols = (filled) => `--board-cols: ${filled.map((f) => (f ? 'minmax(260px, 1fr)' : 'minmax(170px, 0.55fr)')).join(' ')}`;
+
 function card(d) {
   const sig = signals(d);
   const sub = subtaskCount(d);
   return h(
     'a',
     { class: 'card', href: `#/${encodeURIComponent(d.key)}` },
-    h('div', { class: 'card-top' }, h('span', { class: 'key' }, d.key), priPill(d.priority), h('span', { class: 'time', title: `台账 ${fmt(d.source.mtime)} 更新` }, ago(d.source.mtime))),
+    h('div', { class: 'card-top' }, h('span', { class: 'key' }, d.key), priPill(d.priority), reworkPill(d), h('span', { class: 'time', title: `台账 ${fmt(d.source.mtime)} 更新` }, ago(d.source.mtime))),
     h('div', { class: 'card-title', title: d.name }, cleanName(d.name) || d.key),
+    d.brief?.now ? h('div', { class: 'todo-now card-now', title: `现状：${d.brief.now}` }, d.brief.now) : null,
     d.jira.mainStatus || sub.total ? h('div', { class: 'card-meta' }, d.jira.mainStatus ? h('span', null, '主单 ', h('b', null, d.jira.mainStatus)) : null, sub.total ? progress(sub.done, sub.total, '子单') : null) : null,
     sig.length ? h('div', { class: 'tags' }, sig.map((s) => h('span', { class: `tag ${s.hot ? 'hot' : ''}` }, s.text))) : null,
     liveLine(d),
@@ -377,7 +395,7 @@ function renderBoard() {
   const head = h('div', { class: 'page-head' }, h('div', null, h('h1', null, '需求看板'), h('p', null, loading ? '读取台账中…' : `${total} 个需求，按阶段排列`)), chips);
   const board = h(
     'div',
-    { class: 'board' },
+    { class: 'board', style: boardCols(cols.map((stage) => loading || demands.some((d) => d.stage === stage))) },
     cols.map((stage) => {
       const items = demands.filter((d) => d.stage === stage).sort(sortDemands);
       return h(
@@ -455,7 +473,9 @@ function renderRecord(o, depth = 1, opts = {}) {
   }
   const tone = opts.tone ? opts.tone(st, o) : looseTone(st);
   const head = id || st || date || opts.badge ? h('div', { class: 'record-head' }, id ? h('span', { class: 'record-id' }, id) : null, st ? status(st, tone) : null, opts.badge || null, date ? h('span', { class: 'record-date' }, date) : null) : null;
-  return h('article', { class: 'record', id: opts.anchor && id ? `rec-${opts.anchor}-${id}` : null }, head, title ? h('div', { class: 'record-title' }, title) : null, answer, renderObject(o, depth, used, opts.anchor));
+  for (const k of opts.skip || []) used.add(k);
+  // 测试问题按自己的编号（T13）做锚点；门卡编号另记在 data-gate，按门卡编号跳转也找得到（一条转发可能拆成几条）
+  return h('article', { class: 'record', id: opts.anchor && id ? `rec-${opts.anchor}-${id}` : null, 'data-gate': opts.anchor && o.gateId && String(o.gateId) !== id ? String(o.gateId) : null }, head, title ? h('div', { class: 'record-title' }, title) : null, answer, opts.extra || null, renderObject(o, depth, used, opts.anchor));
 }
 
 function timeline(items) {
@@ -597,9 +617,174 @@ const VIEWS = {
 
   testIssues(v) {
     if (!Array.isArray(v)) return renderAny(v);
-    return h('div', { class: 'records' }, v.map((r) => (isObj(r) ? renderRecord(r, 1, { anchor: 'testIssues', idKeys: ['gateId', 'id'], titleKeys: ['summary', 'issue', 'title', 'text'] }) : renderAny(r))));
+    const key = state.detail?.key || '';
+    if (key && v.some((r) => isObj(r) && parseCommits(r).length)) loadDelivery(key);
+    return h(
+      'div',
+      { class: 'records' },
+      v.map((r) => (isObj(r) ? renderRecord(r, 1, { anchor: 'testIssues', idKeys: ['id', 'gateId'], titleKeys: ['summary', 'issue', 'title', 'text'], skip: ['progress', 'commits'], extra: issueDelivery(r) }) : renderAny(r))),
+    );
   },
 };
+
+// ---------- 测试问题的交付进度（MPD 规则 references/test-issues.md）----------
+const PROGRESS = ['待你定', '已派发', '待你审', '已进 test', '已构建', '已通知测试', '测试通过', '不修'];
+const STEPS = ['已派发', '待你审', '已进 test', '已构建', '已通知测试', '测试通过'];
+const squash = (s) => str(s).replace(/\s+/g, '').toLowerCase();
+const progressOf = (r) => {
+  const s = squash(r && r.progress);
+  return (s && PROGRESS.find((p) => squash(p) === s)) || '';
+};
+const parseCommits = (r) =>
+  (Array.isArray(r && r.commits) ? r.commits : [])
+    .map((c) => {
+      if (isObj(c)) return { raw: `${str(c.repo).trim()}@${str(c.sha).trim()}`, repo: str(c.repo).trim(), sha: str(c.sha).trim() };
+      const m = /^\s*([^@\s]+)@([0-9a-f]{7,40})\s*$/i.exec(str(c));
+      return m ? { raw: str(c).trim(), repo: m[1], sha: m[2] } : null;
+    })
+    .filter((c) => c && c.repo && c.sha);
+
+// /api/issues/<单号> 的结果：每个提交进没进 test、部署没有。打开详情时取一次，30 秒内复用
+const delivery = { key: '', at: 0, data: null, pending: null };
+function loadDelivery(key) {
+  if (delivery.key === key && (delivery.pending || Date.now() - delivery.at < 30_000)) return;
+  if (delivery.key !== key) delivery.data = null;
+  delivery.key = key;
+  delivery.pending = fetch(`/api/issues/${encodeURIComponent(key)}`, { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)
+    .then((d) => {
+      delivery.data = d && d.commits ? d.commits : {};
+      delivery.at = Date.now();
+      delivery.pending = null;
+      paintDelivery();
+    });
+}
+const commitInfo = (raw) => (delivery.data ? delivery.data[raw] || { state: 'unknown', why: '没查到' } : null);
+
+const COMMIT_STATE = {
+  deployed: ['ok', '已部署到 test'],
+  building: ['run', 'test 构建中'],
+  failed: ['warn', 'test 构建失败'],
+  waiting: ['run', '已进 test，等流水线'],
+  'not-in-test': ['', '没进 test'],
+  missing: ['warn', '本机找不到这个提交'],
+  unknown: ['', '判断不了'],
+};
+function commitBadge(raw) {
+  const c = commitInfo(raw);
+  if (!c) return [h('span', { class: 'cm-state' }, '查询中…')];
+  const [tone, text] = COMMIT_STATE[c.state] || COMMIT_STATE.unknown;
+  const p = c.pipeline;
+  const tip = [c.subject, c.why, p ? `流水线 ${p.id}（${p.status}）${p.at ? ' ' + p.at.slice(0, 16).replace('T', ' ') : ''}` : ''].filter(Boolean).join('\n');
+  return [
+    h('span', { class: `cm-state ${tone}`, title: tip }, text),
+    c.pushed === false ? h('span', { class: 'cm-state warn', title: 'origin 上还没有这个提交' }, '没推送') : null,
+    p && p.url && c.state !== 'not-in-test' ? h('a', { class: 'cm-pipe', href: p.url, target: '_blank', rel: 'noopener', title: '打开 GitLab 流水线' }, `#${p.id}`) : null,
+  ];
+}
+
+// 台账进度和本机 git 对不上时给一句提示；还没查到就不说
+function deliveryNote(progress, commits) {
+  if (!progress || progress === '不修' || !commits.length || !delivery.data) return '';
+  const states = commits.map((c) => (commitInfo(c.raw) || {}).state);
+  const at = (p) => PROGRESS.indexOf(p);
+  const i = at(progress);
+  const inTest = (s) => ['deployed', 'building', 'failed', 'waiting'].includes(s);
+  if (states.every((s) => s === 'deployed') && i < at('已构建')) return '提交都已部署到 test，台账进度还没更新';
+  if (states.every(inTest) && i < at('已进 test')) return '提交都已进 test，台账进度还没更新';
+  if (i >= at('已进 test') && states.some((s) => s === 'not-in-test' || s === 'missing')) return '台账写已进 test，本机 origin/test 里却没有其中的提交（也可能是本机没更新）';
+  if (i >= at('已构建') && states.some((s) => s === 'failed')) return '台账写已构建，可含这个提交的 test 构建失败了';
+  return '';
+}
+
+function issueDelivery(r) {
+  const p = progressOf(r);
+  const commits = parseCommits(r);
+  let steps;
+  if (p === '待你定' || p === '不修') steps = h('div', { class: 'steps' }, h('span', { class: `step now ${p === '不修' ? 'closed' : ''}` }, p));
+  else if (p) {
+    const i = STEPS.indexOf(p);
+    steps = h('div', { class: 'steps', title: '交付进度：总控按证据一步步更新' }, STEPS.map((x, k) => h('span', { class: `step ${k < i ? 'done' : k === i ? 'now' : ''}` }, x)));
+  } else if (r.progress != null && r.progress !== '') steps = h('div', { class: 'steps' }, h('span', { class: 'step warn' }, `进度写法不认识：${str(r.progress)}`));
+  else steps = null;
+  const list = commits.length
+    ? h(
+        'div',
+        { class: 'commits' },
+        commits.map((c) =>
+          h(
+            'div',
+            { class: 'cm' },
+            h('button', { class: 'cm-sha', type: 'button', title: '看这次提交改了什么（本机仓库，没推送的也能看）', onclick: () => openDiff(c.repo, c.sha) }, `${c.repo}@${c.sha.slice(0, 9)}`),
+            h('span', { class: 'cm-badge', 'data-commit': c.raw }, commitBadge(c.raw)),
+          ),
+        ),
+      )
+    : null;
+  const note = h('p', { class: 'cm-note', 'data-progress': p, 'data-commits': JSON.stringify(commits.map((c) => c.raw)) }, deliveryNote(p, commits));
+  // 别人修的（MPD 规则 test-issues.md 第 8 条）：提交在对方仓库，台账不记
+  const owner = str(r.owner).trim();
+  const ownerNote = owner && !/前端/.test(owner) && !commits.length ? h('p', { class: 'cm-owner' }, `${owner}修，提交不记在我们台账`) : null;
+  if (!steps && !list && !ownerNote) return null;
+  return h('div', { class: 'delivery' }, steps, list, ownerNote, note);
+}
+
+// 查到结果后只换提交状态和提示，不重画页面
+function paintDelivery() {
+  if (!state.detail || state.detail.key !== delivery.key) return;
+  for (const el of app.querySelectorAll('[data-commit]')) el.replaceChildren(...commitBadge(el.dataset.commit).filter(Boolean));
+  for (const el of app.querySelectorAll('.cm-note')) {
+    let raws = [];
+    try {
+      raws = JSON.parse(el.dataset.commits || '[]');
+    } catch {}
+    el.textContent = deliveryNote(el.dataset.progress, raws.map((raw) => ({ raw })));
+  }
+}
+
+// 悬浮层（顶栏的弹出框、diff 弹层）开着时锁住主面板，免得在浮层里滚到头带着后面的页面一起滚
+function syncScrollLock() {
+  document.documentElement.classList.toggle('lock-scroll', Boolean(document.querySelector('details.pop-menu[open], .diff-overlay')));
+}
+
+// 一次提交的 diff：弹层，Esc 或点外面关
+const diffClass = (l) => (l.startsWith('diff --git') ? 'dl-git' : l.startsWith('+++') || l.startsWith('---') ? 'dl-file' : l.startsWith('@@') ? 'dl-hunk' : l.startsWith('+') ? 'dl-add' : l.startsWith('-') ? 'dl-del' : null);
+async function openDiff(repo, sha) {
+  const body = h('pre', { class: 'diff-body' }, '读取中…');
+  const close = () => {
+    ov.remove();
+    syncScrollLock();
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => e.key === 'Escape' && close();
+  const ov = h(
+    'div',
+    { class: 'diff-overlay', onclick: (e) => e.target === ov && close() },
+    h(
+      'div',
+      { class: 'diff-panel', role: 'dialog', 'aria-label': `${repo}@${sha} 改了什么` },
+      h('div', { class: 'diff-head' }, h('code', null, `${repo}@${sha}`), h('span', { class: 'diff-sub' }, '本机仓库 git show：没推送的提交也能看'), h('button', { class: 'diff-close', type: 'button', onclick: close }, '关闭')),
+      body,
+    ),
+  );
+  document.body.append(ov);
+  syncScrollLock();
+  document.addEventListener('keydown', onKey);
+  const r = await fetch(`/api/diff?repo=${encodeURIComponent(repo)}&sha=${encodeURIComponent(sha)}`, { cache: 'no-store' })
+    .then((x) => x.json())
+    .catch((e) => ({ ok: false, error: e.message }));
+  if (!r.ok) return body.replaceChildren(r.error || '读取失败');
+  // 提交说明里的「- 」不是删除行：只给第一个 diff --git 之后的内容上色
+  let inPatch = false;
+  body.replaceChildren(
+    ...r.text.split('\n').map((l) => {
+      if (l.startsWith('diff --git')) inPatch = true;
+      return h('span', { class: inPatch ? diffClass(l) : null }, l || ' ');
+    }),
+  );
+  if (r.truncated) body.append(h('span', { class: 'diff-more' }, '…太长了，只显示了前面一部分'));
+}
 
 // ---------- 简报与「等你处理」 ----------
 function needRow(n, d) {
@@ -615,18 +800,22 @@ function needRow(n, d) {
         n.ref,
       )
     : null;
-  const warn = !n.ref ? '没写对应的台账记录' : !n.found ? '编号在台账里找不到' : n.settled ? `原记录已了结：${n.refStatus}` : '';
+  // 原记录写着已答、已定，但总控还把它列在待办里：照常显示（漏掉一件要做的事比多看一条旧待办糟），只标一句
+  const warn = !n.ref ? '没写对应的台账记录' : !n.found ? '编号在台账里找不到' : n.settled ? `原记录写着「${n.refStatus.length > 14 ? `${n.refStatus.slice(0, 14)}…` : n.refStatus}」，总控仍列为待办` : '';
   const extraRefs = (n.items || []).filter((it) => it.id !== n.ref).map((it) => h('a', { class: `ref ${it.found ? '' : 'missing'}`, href: `#/${encodeURIComponent(d.key)}/${tabOf(it.field || field)}/${encodeURIComponent(it.id)}`, title: it.status || '' }, it.id));
   const detail = needDetail(n, d);
+  const reply = replyParts(n, d);
   const li = h(
     'li',
-    { class: `need ${n.settled ? 'is-settled' : ''} ${detail ? 'has-detail' : ''}` },
+    { class: `need ${detail ? 'has-detail' : ''}` },
     h('span', { class: 'need-dot', 'aria-hidden': 'true' }),
     h(
       'div',
       { class: 'need-body' },
       h('div', { class: 'need-do' }, n.do || '（没写要做什么）'),
-      h('div', { class: 'need-meta' }, refChip, extraRefs, n.who ? h('span', null, `找 ${n.who}`) : null, n.due ? h('span', { class: 'need-due' }, n.due) : null, warn ? h('span', { class: 'need-warn', title: warn }, warn) : null, n.settled ? null : replyBtn(n, d)),
+      h('div', { class: 'need-meta' }, refChip, extraRefs, n.who ? h('span', null, `找 ${n.who}`) : null, n.due ? h('span', { class: 'need-due' }, n.due) : null, warn ? h('span', { class: 'need-warn', title: warn }, warn) : null, reply.btn),
+      reply.note,
+      reply.box,
       detail
         ? h(
             'details',
@@ -660,34 +849,279 @@ function muteSelect(key) {
   return sel;
 }
 
-// 「回复总控」：把一段开头复制好，再在 Claude app 里打开这个需求的总控；你粘贴、写上答复，自己按发送
-function replyBtn(n, d) {
+// 「回复总控」：在待办下面直接写答复。「发给总控」把单号、待办编号和答复拼成一段复制好，再在 Claude app 里打开这个需求的总控，
+// 你在总控里按 ⌘V、回车发送（app 没有让外部程序替你往已有会话里发消息的接口）。
+// 每次答复都存进控制台的 replies/<单号>.json（只在本机，不进版本库）：待办下面显示最近一次，需求详情页「我的答复」列出全部。
+// 答复框里可以粘贴或拖入截图：一贴上就传到 replies/<单号>/，发给总控的话末尾写上截图的绝对路径，总控用 Read 打开
+const REPLY_HEAD = '【来自控制台】';
+state.replyDrafts = new Map();
+state.replyImages = new Map(); // 待办 → 已贴的截图 [{ name, path, url, uploading }]
+state.replyOpen = new Set();
+state.replies = {};
+try {
+  localStorage.removeItem('mpd-desk:replied'); // 旧版存在浏览器里的记录，已改存服务端
+} catch {}
+
+const replyKeyOf = (n, d) => `${d.key}|${n.ref || n.do || ''}`;
+function refsOf(n) {
+  const r = (n.items || []).map((it) => it.id).filter(Boolean);
+  return r.length ? r : [n.ref].filter(Boolean);
+}
+function replyText(n, d, answer, paths = []) {
+  const shots = paths.length ? `\n截图（${paths.length} 张）：\n${paths.join('\n')}` : '';
+  return `${REPLY_HEAD}${d.key} 待办（${refsOf(n).join('、')}）：${n.do}\n我的答复：${answer}${shots}`;
+}
+const imgUrl = (key, name) => `/api/replies/${encodeURIComponent(key)}/images/${encodeURIComponent(name)}`;
+async function uploadImage(key, file) {
+  const res = await fetch(`/api/replies/${encodeURIComponent(key)}/images`, { method: 'POST', headers: { 'content-type': file.type }, body: file });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+  return out;
+}
+function shortTime(t) {
+  const x = new Date(t);
+  const p = (v) => String(v).padStart(2, '0');
+  return `${p(x.getMonth() + 1)}-${p(x.getDate())} ${p(x.getHours())}:${p(x.getMinutes())}`;
+}
+const newestFirst = (list) => list.slice().sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+// 这条待办的答复：编号对得上的（没编号的按待办原文对），新的在前
+function repliesFor(n, d) {
+  const refs = refsOf(n);
+  return newestFirst((state.replies[d.key] || []).filter((r) => (refs.length ? (r.refs || []).some((x) => refs.includes(x)) : r.do === n.do)));
+}
+function fillReplied(el, list) {
+  el.replaceChildren();
+  const last = list[0];
+  el.hidden = !last;
+  el.title = last ? last.answer : '';
+  const shots = last && (last.images || []).length && last.answer !== '（见截图）' ? `（附 ${last.images.length} 张截图）` : '';
+  if (last) el.append(`你 ${shortTime(last.at)} 答复过${list.length > 1 ? `（共 ${list.length} 次）` : ''}，总控还没处理：`, h('span', { class: 'reply-done-text' }, last.answer), shots);
+}
+async function loadReplies() {
+  try {
+    const res = await fetch('/api/replies', { cache: 'no-store' });
+    if (res.ok) state.replies = await res.json();
+  } catch {}
+}
+async function saveReply(key, rec) {
+  const res = await fetch(`/api/replies/${encodeURIComponent(key)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rec) });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+  return out.item;
+}
+
+// 返回 { btn, note, box }：按钮放在待办的元信息行，最近一次答复和输入框放在它下面
+function replyParts(n, d) {
   const href = claudeHref(d.threads?.control?.sessionId);
-  if (!href) return null;
-  const refs = (n.items || []).map((it) => it.id).filter(Boolean);
-  const text = `【来自控制台】${d.key} 待办（${(refs.length ? refs : [n.ref]).filter(Boolean).join('、')}）：${n.do}\n我的答复：`;
-  return h(
+  if (!href) return {};
+  const key = replyKeyOf(n, d);
+  const note = h('div', { class: 'reply-done' });
+  fillReplied(note, repliesFor(n, d));
+  const input = h('textarea', {
+    class: 'reply-input',
+    rows: 3,
+    placeholder: '写你的答复，可以直接粘贴或拖入截图（⌘↵ 发给总控，Esc 收起）',
+    oninput: (e) => state.replyDrafts.set(key, e.target.value),
+    onpaste: (e) => addImages(e.clipboardData?.files),
+    onkeydown: (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        send();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        toggle(false);
+      }
+    },
+  });
+  input.value = state.replyDrafts.get(key) || '';
+  const HINT = '会带上单号、待办编号和截图路径，答复也会记下来。总控打开后按 ⌘V，再回车';
+  const hint = h('span', { class: 'reply-hint' }, HINT);
+  const images = () => state.replyImages.get(key) || [];
+  const thumbs = h('div', { class: 'reply-thumbs' });
+  function renderThumbs() {
+    thumbs.replaceChildren(
+      ...images().map((im) =>
+        h(
+          'div',
+          { class: `reply-thumb ${im.uploading ? 'loading' : ''}`, title: im.uploading ? '上传中…' : im.path },
+          h('img', { src: im.url, alt: '截图' }),
+          h('button', { type: 'button', 'aria-label': '去掉这张', onclick: () => (state.replyImages.set(key, images().filter((x) => x !== im)), renderThumbs()) }, '×'),
+        ),
+      ),
+    );
+    thumbs.hidden = !images().length;
+  }
+  // 贴上或拖进来的图片：先用本地预览占位，传完换成服务端地址
+  function addImages(files) {
+    const list = [...(files || [])].filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+    for (const file of list) {
+      const im = { url: URL.createObjectURL(file), uploading: true };
+      state.replyImages.set(key, [...images(), im]);
+      uploadImage(d.key, file)
+        .then((out) => Object.assign(im, { name: out.name, path: out.path, url: imgUrl(d.key, out.name), uploading: false }))
+        .catch((e) => {
+          state.replyImages.set(key, images().filter((x) => x !== im));
+          hint.textContent = `截图没传上：${e.message}`;
+        })
+        .finally(renderThumbs);
+    }
+    if (list.length) renderThumbs();
+  }
+  renderThumbs();
+  const box = h(
+    'div',
+    {
+      class: 'reply-box',
+      hidden: !state.replyOpen.has(key),
+      ondragover: (e) => {
+        if ([...(e.dataTransfer?.items || [])].some((it) => it.kind === 'file')) {
+          e.preventDefault();
+          box.classList.add('dragover');
+        }
+      },
+      ondragleave: () => box.classList.remove('dragover'),
+      ondrop: (e) => {
+        if (!e.dataTransfer?.files?.length) return;
+        e.preventDefault();
+        box.classList.remove('dragover');
+        addImages(e.dataTransfer.files);
+      },
+    },
+    input,
+    thumbs,
+    h('div', { class: 'reply-row' }, hint, h('button', { class: 'reply-cancel', type: 'button', onclick: () => toggle(false) }, '收起'), h('button', { class: 'reply-send', type: 'button', onclick: () => send() }, '发给总控')),
+  );
+  const label = () => (repliesFor(n, d).length ? '再答复' : '回复总控');
+  const btn = h(
     'button',
     {
       class: 'reply-btn',
       type: 'button',
-      title: '复制一段开头，再打开这个需求的总控；粘贴后写上你的答复，自己按发送',
-      onclick: async (e) => {
+      title: '在这里写答复，再发给这个需求的总控',
+      onclick: (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const btn = e.currentTarget;
-        let copied = true;
-        try {
-          await navigator.clipboard.writeText(text);
-        } catch {
-          copied = false;
-        }
-        btn.textContent = copied ? '已复制，粘贴后写答复' : '没复制上，直接打开总控';
-        location.href = href;
-        setTimeout(() => (btn.textContent = '回复总控'), 4000);
+        toggle(box.hidden);
       },
     },
-    '回复总控',
+    label(),
+  );
+  // 一点就答的按钮，点一下就走「发给总控」那一套，不用打字；要补充（对方回了什么、改了措辞再发）还是点「回复总控」写。
+  // - 总控在台账里写了 answers（如「要」「不要」）：每个选项一个按钮，描边，顺序不代表推荐；
+  // - 否则带「要发的话」的待办给一个实心按钮：「告诉 / 发 / 问…」开头的叫「已发」，其它（如「让测试环境重新部署…」，可能是自己动手）叫「办好了」
+  const doText = str(n.do).trim();
+  const quickWord = /^(告诉|问|催|找|回|通知|提醒|发|转)/.test(doText) || /(发给|发消息|发一条|转给|转发|告诉|知会|同步给)/.test(doText) ? '已发' : '办好了';
+  const choices = (n.answers || []).length ? n.answers : n.message ? [quickWord] : [];
+  const quick = choices.map((a) =>
+    h(
+      'button',
+      {
+        class: `reply-quick ${(n.answers || []).length ? 'choice' : ''}`,
+        type: 'button',
+        title: `${a === '已发' && !(n.answers || []).length ? '已经把要发的话发出去了：' : a === '办好了' && !(n.answers || []).length ? '这件事已经办好了：' : ''}复制好「${a}」这句答复，并打开这个需求的总控`,
+        onclick: (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          send(a, e.currentTarget);
+        },
+      },
+      a,
+    ),
+  );
+  function toggle(open) {
+    box.hidden = !open;
+    if (open) {
+      state.replyOpen.add(key);
+      input.focus();
+    } else state.replyOpen.delete(key);
+  }
+  // preset：点快捷按钮时的固定答复（from 是那个按钮），不读输入框；复制成功时也不动框里写了一半的草稿和截图（复制失败才把整段放进框里）
+  async function send(preset, from) {
+    const raw = preset || input.value.trim();
+    const shots = preset ? [] : images();
+    if (shots.some((im) => im.uploading)) {
+      hint.textContent = '截图还在上传，稍等一下再发';
+      return;
+    }
+    if (!raw && !shots.length) {
+      hint.textContent = '先写上答复，或贴一张截图';
+      input.focus();
+      return;
+    }
+    // 上次没复制上时，框里已经换成整段了，不再套一次开头和截图
+    const whole = raw.startsWith(REPLY_HEAD);
+    const text = whole ? raw : replyText(n, d, raw || '（见截图）', shots.map((im) => im.path));
+    const answer = whole ? raw.replace(/^[\s\S]*?我的答复：/, '').replace(/\n截图（\d+ 张）：[\s\S]*$/, '') : raw;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      toggle(true);
+      input.value = text;
+      input.select();
+      hint.textContent = '没复制上：整段已选中，按 ⌘C 复制，再点「发给总控」';
+      return;
+    }
+    // 先发出保存，再打开总控（跳转要趁这次点击，不能等保存完）；存不上也照样打开，只提示一声
+    const saving = saveReply(d.key, { refs: refsOf(n), field: n.refField || '', do: n.do || '', answer, images: shots.map((im) => im.name) });
+    location.href = href;
+    if (!preset) {
+      state.replyDrafts.delete(key);
+      state.replyImages.delete(key);
+      renderThumbs();
+      input.value = '';
+      hint.textContent = HINT;
+      toggle(false);
+    }
+    const shown = from || btn;
+    shown.textContent = '已复制，到总控按 ⌘V';
+    setTimeout(() => (shown.textContent = from ? preset : label()), 6000);
+    try {
+      const item = await saving;
+      (state.replies[d.key] ||= []).push(item);
+      fillReplied(note, repliesFor(n, d));
+    } catch (e) {
+      showNotice('reply-save', 'warn', h('span', null, `答复已复制，但没记下来：${e.message}`), 15000);
+    }
+  }
+  // 快捷按钮和「回复总控」包成一组，靠右，窄卡片里要换行就一起换
+  return { btn: h('span', { class: 'reply-actions' }, quick, btn), note, box };
+}
+
+// 详情页「我的答复」：这个需求在控制台里写过的全部答复，新的在前。
+// 对应的待办还在「等你处理」里就是「等总控处理」，不在了就是「总控已处理」（总控改了台账、简报里去掉了这条）
+function repliesBlock(d) {
+  const list = newestFirst(state.replies[d.key] || []);
+  if (!list.length) return null;
+  const open = d.brief ? d.brief.needsYou : null;
+  const openRefs = new Set((open || []).flatMap(refsOf));
+  const openDos = new Set((open || []).map((n) => n.do));
+  const waiting = (r) => ((r.refs || []).length ? r.refs.some((x) => openRefs.has(x)) : openDos.has(r.do));
+  return h(
+    'div',
+    { class: 'brief-replies' },
+    h('h3', null, '我的答复', h('span', { class: 'count' }, list.length)),
+    h(
+      'ul',
+      { class: 'reply-log' },
+      list.map((r) =>
+        h(
+          'li',
+          { class: 'reply-item' },
+          h(
+            'div',
+            { class: 'reply-item-head' },
+            h('span', null, shortTime(r.at)),
+            (r.refs || []).map((x) => h('a', { class: 'ref', href: `#/${encodeURIComponent(d.key)}/${tabOf(r.field || 'openQuestions')}/${encodeURIComponent(x)}` }, x)),
+            open ? h('span', { class: `reply-state ${waiting(r) ? 'wait' : 'ok'}` }, waiting(r) ? '等总控处理' : '总控已处理') : null,
+          ),
+          r.do ? h('div', { class: 'reply-item-do' }, r.do) : null,
+          h('div', { class: 'reply-item-answer' }, r.answer),
+          (r.images || []).length
+            ? h('div', { class: 'reply-item-imgs' }, r.images.map((name) => h('a', { href: imgUrl(d.key, name), target: '_blank', rel: 'noopener', title: '看原图' }, h('img', { src: imgUrl(d.key, name), alt: '截图', loading: 'lazy' }))))
+            : null,
+        ),
+      ),
+    ),
   );
 }
 
@@ -761,8 +1195,7 @@ function briefCard(d) {
   }
   const row = (labelText, text, cls) => h('div', { class: `brief-row ${cls || ''}` }, h('span', { class: 'brief-label' }, labelText), h('span', { class: 'brief-text' }, text || '—'));
   const noBlock = !b.blocked || /^无/.test(b.blocked.trim());
-  const open = b.needsYou.filter((n) => !n.settled);
-  const settled = b.needsYou.filter((n) => n.settled);
+  const open = b.needsYou;
   return h(
     'section',
     { class: 'brief' },
@@ -773,7 +1206,69 @@ function briefCard(d) {
       { class: 'brief-needs' },
       h('h3', null, '等你处理', h('span', { class: 'count' }, open.length)),
       open.length ? h('ul', { class: 'needs' }, open.map((n) => needRow(n, d))) : h('p', { class: 'empty' }, '没有等你的事'),
-      settled.length ? fold(`原记录已了结的 ${settled.length} 条（简报该更新了）`, h('ul', { class: 'needs' }, settled.map((n) => needRow(n, d)))) : null,
+    ),
+    repliesBlock(d),
+  );
+}
+
+// ---------- 在办的、刚办完：你答完以后，待办清掉了，首页上照样看得到它在干嘛、干完没有 ----------
+// 简报每次改动都会写 updatedAt（总控按 git 时间写）；你点开过这个需求时记下当时的值，之后变了、又没有待办、没人在忙，就是「刚办完」
+const briefStamp = (d) => (d.brief && (d.brief.updatedAt || '')) || '';
+const seenMap = () => store.get('seen', {});
+function markSeen(key, stamp) {
+  if (!key || !stamp) return;
+  const m = seenMap();
+  if (m[key] === stamp) return;
+  m[key] = stamp;
+  store.set('seen', m);
+}
+// 第一次见到的需求先记下当前的值，免得一打开控制台所有需求都算刚办完
+function seenBaseline(list) {
+  const m = seenMap();
+  let changed = false;
+  for (const d of list || []) {
+    const st = briefStamp(d);
+    if (st && !(d.key in m)) {
+      m[d.key] = st;
+      changed = true;
+    }
+  }
+  if (changed) store.set('seen', m);
+}
+const threadIds = (d) => [d.threads?.control?.sessionId, ...(d.threads?.execution || []).map((t) => t.sessionId)].filter(Boolean);
+const isBusy = (d) => threadIds(d).some((id) => liveOf(d, id) === 'busy');
+function doingOf(d) {
+  if (isBusy(d)) return 'busy';
+  const st = briefStamp(d);
+  const seen = seenMap()[d.key];
+  return st && seen && st > seen ? 'done' : '';
+}
+
+function doingCard(d, kind) {
+  const b = d.brief || {};
+  return h(
+    'article',
+    { class: `card doing-card ${kind}` },
+    h(
+      'a',
+      { class: 'todo-head', href: `#/${encodeURIComponent(d.key)}`, title: '看这个需求的简报和完整台账（看过就收起）' },
+      h(
+        'div',
+        { class: 'card-top' },
+        h('span', { class: 'key' }, d.key),
+        priPill(d.priority),
+        h('span', { class: `doing-tag ${kind}` }, kind === 'busy' ? '在忙' : '刚办完'),
+        b.updatedAt ? h('span', { class: 'time', title: `简报 ${b.updatedAt} 更新` }, gateAgo(b.updatedAt) || b.updatedAt) : null,
+      ),
+      h('div', { class: 'card-title', title: d.name }, cleanName(d.name) || d.key),
+      b.now ? h('div', { class: 'doing-row' }, h('span', { class: 'doing-k' }, '现状'), h('span', null, b.now)) : null,
+      b.next ? h('div', { class: 'doing-row' }, h('span', { class: 'doing-k' }, '下一步'), h('span', null, b.next)) : null,
+    ),
+    h(
+      'div',
+      { class: 'todo-foot' },
+      kind === 'busy' ? liveLine(d) : h('button', { type: 'button', class: 'link-btn', title: '不用点进去看，直接收起', onclick: () => (markSeen(d.key, briefStamp(d)), renderInbox()) }, '知道了'),
+      claudeHref(d.threads?.control?.sessionId) ? openClaude(d.threads.control.sessionId, '去总控', liveOf(d, d.threads.control.sessionId), '总控') : null,
     ),
   );
 }
@@ -802,21 +1297,30 @@ function todoCard(d, needs) {
 function renderInbox() {
   const loading = !state.list;
   const active = loading ? [] : state.list.filter((d) => INBOX_STAGES.includes(d.stage) && matches(d, state.filter));
-  const open = (d) => (d.brief ? d.brief.needsYou.filter((n) => !n.settled) : []);
+  const open = (d) => (d.brief ? d.brief.needsYou : []);
   const total = active.reduce((s, d) => s + open(d).length, 0);
   const withNeeds = active.filter((d) => open(d).length).length;
   const anyDraft = active.some((d) => d.brief && d.brief.source === '草稿');
   const chip = (d) => h('a', { class: 'mini-chip', href: `#/${encodeURIComponent(d.key)}`, title: d.name }, d.key);
 
-  const head = h('div', { class: 'page-head' }, h('div', null, h('h1', null, '等你处理'), h('p', null, loading ? '读取台账中…' : total ? `${total} 件事，来自 ${withNeeds} 个需求` : '现在没有等你的事')));
+  const doingAll = loading ? [] : active.filter((d) => d.stage !== '已上线' && d.brief && !open(d).length).map(doingOf);
+  const nBusy = doingAll.filter((k) => k === 'busy').length;
+  const nDone = doingAll.filter((k) => k === 'done').length;
+  const doingText = [nBusy ? `${nBusy} 个在忙` : '', nDone ? `${nDone} 个刚办完` : ''].filter(Boolean).join('，');
+  const head = h('div', { class: 'page-head' }, h('div', null, h('h1', null, '等你处理'), h('p', null, loading ? '读取台账中…' : `${total ? `${total} 件事，来自 ${withNeeds} 个需求` : '现在没有等你的事'}${doingText ? `；另有 ${doingText}` : ''}`)));
+  const stages = INBOX_STAGES.filter((stage) => stage !== '已上线' || active.some((d) => d.stage === stage && open(d).length));
+  const filled = (stage) => loading || active.some((d) => d.stage === stage && (open(d).length || (stage !== '已上线' && d.brief && doingOf(d))));
   const board = h(
     'div',
-    { class: 'board' },
-    INBOX_STAGES.filter((stage) => stage !== '已上线' || active.some((d) => d.stage === stage && open(d).length)).map((stage) => {
+    { class: 'board', style: boardCols(stages.map(filled)) },
+    stages.map((stage) => {
       const inStage = active.filter((d) => d.stage === stage).sort(sortDemands);
       const busy = inStage.filter((d) => open(d).length);
       const released = stage === '已上线';
-      const quiet = inStage.filter((d) => d.brief && !open(d).length);
+      const quietAll = inStage.filter((d) => d.brief && !open(d).length);
+      // 没有待办的里面，在忙的、刚办完的单独成卡，其余照旧列在「不用你管」
+      const doing = released ? [] : quietAll.map((d) => [d, doingOf(d)]).filter(([, k]) => k).sort((a, b) => (a[1] === b[1] ? 0 : a[1] === 'busy' ? -1 : 1));
+      const quiet = quietAll.filter((d) => !doing.some(([x]) => x === d));
       const noBrief = inStage.filter((d) => !d.brief);
       const count = busy.reduce((s, d) => s + open(d).length, 0);
       return h(
@@ -827,6 +1331,7 @@ function renderInbox() {
           'div',
           { class: 'cards' },
           loading ? [h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })] : busy.length ? busy.map((d) => todoCard(d, open(d))) : h('div', { class: 'col-empty' }, '没有等你的事'),
+          !loading && doing.length ? h('div', { class: 'doing-list' }, h('div', { class: 'doing-head' }, '在办的'), doing.map(([d, k]) => doingCard(d, k))) : null,
           !released && quiet.length ? h('div', { class: 'col-foot' }, h('span', null, '不用你管：'), quiet.map(chip)) : null,
           !released && noBrief.length ? h('div', { class: 'col-foot' }, h('span', null, '还没有简报：'), noBrief.map(chip)) : null,
         ),
@@ -871,6 +1376,7 @@ function renderDetail(key, tab, ref) {
     return;
   }
   const { summary: d, ledger } = state.detail.data;
+  markSeen(key, briefStamp(d)); // 点开看过：首页的「刚办完」收起
   const ctx = { summary: d, ledger };
   const sub = subtaskCount(d);
   const threadsDone = d.threads.execution.filter((t) => t.done).length;
@@ -938,7 +1444,8 @@ function renderDetail(key, tab, ref) {
 
   if (ref) {
     // 锚点是 rec-<顶层字段>-<编号>，字段名里没有「-」，编号里可能有（PM4-1）
-    const el = [...app.querySelectorAll('.tab-panel:not([hidden]) [id^="rec-"]')].find((x) => x.id.slice(x.id.indexOf('-', 4) + 1) === ref);
+    const recs = [...app.querySelectorAll('.tab-panel:not([hidden]) [id^="rec-"]')];
+    const el = recs.find((x) => x.id.slice(x.id.indexOf('-', 4) + 1) === ref) || recs.find((x) => x.dataset.gate === ref);
     if (el) {
       // 已了结的问题收在折叠里，先展开再滚过去
       for (let p = el.parentElement; p; p = p.parentElement) if (p.tagName === 'DETAILS') p.open = true;
@@ -1062,10 +1569,11 @@ function applyTheme() {
 
 async function loadList() {
   try {
-    const res = await fetch('/api/demands', { cache: 'no-store' });
+    const [res] = await Promise.all([fetch('/api/demands', { cache: 'no-store' }), loadReplies()]);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     state.list = data.demands;
+    seenBaseline(state.list);
     state.generatedAt = data.generatedAt;
     state.loadErrors = data.errors || [];
     state.error = null;
@@ -1157,7 +1665,7 @@ state.notify = { todo: true, ctlDone: true, build: true, ...store.get('notify', 
 state.mute = store.get('mute', {});
 const muteOf = (key) => state.mute[key] || 'all';
 const MUTE_LABEL = { all: '通知：全部', todo: '通知：只要新待办', none: '通知：不接收' };
-const openNeedsOf = (d) => (d.brief ? d.brief.needsYou.filter((n) => !n.settled) : []);
+const openNeedsOf = (d) => (d.brief ? d.brief.needsYou : []);
 let snapshot = null;
 
 function takeSnapshot(list) {
@@ -1274,6 +1782,8 @@ window.addEventListener('mpd-native', (e) => {
 
 // 顶栏的两个小弹出框：点外面就收起
 document.addEventListener('click', (e) => {
+  // diff 弹层是从弹出框里点开的，点它不算点外面
+  if (e.target.closest?.('.diff-overlay')) return;
   for (const m of document.querySelectorAll('details.pop-menu[open]')) if (!m.contains(e.target)) m.open = false;
 });
 
@@ -1294,6 +1804,234 @@ function renderNewPop() {
     h('p', { class: 'pop-tip' }, 'Claude app 会新开一个会话，开场白「/mpd 链接」已经填好、不会自动发送。把文件夹选成 mpd-control，再按发送。'),
     h('div', { class: 'pop-row' }, input, h('button', { type: 'button', class: 'pop-go', onclick: go }, '在 Claude 里打开')),
   );
+}
+
+// ---------- 测试门卡：把测试的问题交给门卡会话（bug-gate），看还有哪些没结束 ----------
+// 门卡在转发台账里记了自己的会话就直接打开它（开着的会话不能预填，先复制到剪贴板）；没记就新开一个门卡会话
+const GATE_NEEDS_YOU = new Set(['待批准', '需补充', '已修复待审', '已修复待回测', '待你定', '失败', '待认领']);
+// 卡片显示的状态：后台按需求台账里测试问题的进度算（门卡台账落后时以它为准），没算就用门卡台账的
+const gateShown = (it) => it.shown || it.status;
+const GATE_DO = { 待批准: '去批准', 需补充: '问测试', 已修复待审: '审代码', 已修复待回测: '可回给测试', 待你定: '你来定', 失败: '没转出去', 待认领: '认需求' };
+// 台账里的时间是「2026-11-23 11:35」（本地时间）
+// 已经带了 /bug-gate（比如上次没复制上、框里换成了整段）就不再加
+const gateCmd = (v) => (/^\/(mpd:)?bug-gate(\s|$)/.test(v) ? v : v ? `/bug-gate ${v}` : '/bug-gate');
+// 已结束的条目：默认收起，按结束时间倒序；门卡台账关了的，和需求台账里都测试通过或不修了的
+function gateDone(g) {
+  const list = Array.isArray(g.done) ? g.done : [];
+  if (!list.length) return null;
+  const more = (g.doneTotal || list.length) - list.length;
+  return h(
+    'details',
+    { class: 'gate-done' },
+    h('summary', null, `已结束 ${g.doneTotal || list.length} 条`, more > 0 ? h('span', { class: 'gate-age' }, `（列出最近 ${list.length} 条）`) : null),
+    list.map((it) =>
+      h(
+        'div',
+        { class: 'gate-item done' },
+        h(
+          'div',
+          { class: 'gate-line' },
+          h('span', { class: 'status ok', title: it.derived ? `门卡台账还写着「${it.status}」，需求台账里这条拆出的测试问题都已${it.result === '已结束' ? '测试通过或不修' : it.result}` : `门卡台账：${it.status}` }, it.result || it.status),
+          it.key ? h('a', { class: 'gate-key', href: `#/${encodeURIComponent(it.key)}`, onclick: () => ($('gateMenu').open = false) }, it.key) : null,
+          h('span', { class: 'gate-sum', title: [it.id, it.source].filter(Boolean).join(' · ') }, it.summary || it.id),
+          h('span', { class: 'gate-age', title: it.endedAt ? `结束于 ${it.endedAt}` : '' }, it.endedAt ? gateAgo(it.endedAt) : ''),
+        ),
+        gateIssues(it, it.key),
+      ),
+    ),
+    gateChanges(list, true),
+  );
+}
+
+// 这条门卡问题在需求台账里拆成了哪几条测试问题：编号和进度，点了跳到需求详情那一条。修复提交不挂在这里，按「改一次列一次」另列
+function gateIssues(it, key) {
+  const issues = (Array.isArray(it.issues) ? it.issues : []).filter((x) => x.id);
+  if (!issues.length) return null;
+  const noCommit = !(Array.isArray(it.commits) && it.commits.length);
+  // 都是别人修的：提交在对方仓库，我们台账不记（MPD 规则 test-issues.md 第 8 条）
+  const others = Array.isArray(it.others) && it.others.length ? it.others : null;
+  return h(
+    'div',
+    { class: 'gate-cm' },
+    others ? h('span', { class: 'gate-cm-label' }, `${others.join('、')}修，提交不记在我们台账`) : noCommit ? h('span', { class: 'gate-cm-label' }, '台账里还没记修复提交') : null,
+    h(
+      'span',
+      { class: 'gate-issues' },
+      issues.map((x) => h('a', { class: 'gate-issue', href: `#/${encodeURIComponent(key)}/${tabOf('testIssues')}/${encodeURIComponent(x.id)}`, title: `需求台账里的测试问题 ${x.id}${x.progress ? `：${x.progress}` : ''}${x.owner ? `（${x.owner}修）` : ''}`, onclick: () => ($('gateMenu').open = false) }, `${x.id}${x.progress ? ` ${x.progress}` : ''}`)),
+    ),
+  );
+}
+
+// 改动：一次提交一条，新的在前。同一个提交修了几条问题只列一次，写明修的是哪几条；点开看这次提交的 diff（没推送的也能看）
+function gateChanges(list, withKey) {
+  const map = new Map();
+  for (const it of list) {
+    for (const c of Array.isArray(it.commits) ? it.commits : []) {
+      const had = map.get(c.raw) || { ...c, key: it.key, issues: [] };
+      had.issues = [...new Set([...had.issues, ...(c.issues || [])])];
+      map.set(c.raw, had);
+    }
+  }
+  const rows = [...map.values()].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  if (!rows.length) return null;
+  return h(
+    'div',
+    { class: 'gate-changes' },
+    h('div', { class: 'gate-cm-label' }, `改动 ${rows.length} 次`, h('span', { class: 'gate-age' }, ' · 一次提交一条，新的在前，点开看 diff')),
+    rows.map((c) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'gate-change',
+          title: [`${c.repo}@${c.sha}`, c.subject, c.at ? `提交于 ${fmt(c.at)}` : '', c.issues.length ? `修的是 ${c.issues.join('、')}` : '', '点开看这次改了什么'].filter(Boolean).join('\n'),
+          onclick: () => openDiff(c.repo, c.sha),
+        },
+        h('span', { class: 'gate-change-at' }, c.at ? ago(c.at) : ''),
+        h('code', { class: 'gate-change-sha' }, `${c.repo}@${c.sha.slice(0, 9)}`),
+        h('span', { class: 'gate-change-sub' }, c.subject || (c.missing ? '本机找不到这个提交' : '')),
+        h('span', { class: 'gate-change-fix' }, [withKey ? c.key : '', ...c.issues].filter(Boolean).join(' ')),
+      ),
+    ),
+  );
+}
+const gateAgo = (at) => (/^\d{4}-\d\d-\d\d \d\d:\d\d/.test(at || '') ? ago(at.replace(' ', 'T')) : '');
+
+async function loadGate() {
+  try {
+    const res = await fetch('/api/gate', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.gate = await res.json();
+  } catch (e) {
+    state.gate = { error: `读取门卡台账失败：${e.message}`, items: [] };
+  }
+  renderGateBtn();
+}
+
+function renderGateBtn() {
+  const items = state.gate?.items || [];
+  const mine = items.filter((x) => GATE_NEEDS_YOU.has(gateShown(x))).length;
+  const el = $('gateCount');
+  el.hidden = !items.length;
+  el.textContent = String(items.length);
+  el.classList.toggle('warn', mine > 0);
+  $('gateBtn').title = items.length
+    ? `门卡转出去的问题还有 ${items.length} 条没结束${mine ? `，其中 ${mine} 条要你处理` : ''}`
+    : '把测试提的问题交给门卡，看还有哪些没结束';
+}
+
+function renderGatePop() {
+  const g = state.gate || { items: [] };
+  const href = claudeHref(g.sessionId);
+  // 重画时留住已经写的字和光标
+  const old = $('gatePop').querySelector('textarea');
+  const input = h('textarea', { class: 'pop-input pop-area', rows: 4, placeholder: '测试的原话、截图描述，或 Jira Bug 单号 / 链接（一次可以贴好几条）' });
+  if (old) input.value = old.value;
+  // 换掉旧框之前先记下光标在不在里面（旧框一拿掉，光标就跑到 body 上了）
+  const hadFocus = !!old && document.activeElement === old;
+  const hint = h('p', { class: 'pop-tip', hidden: true });
+  const say = (text, warn) => {
+    hint.textContent = text;
+    hint.className = `pop-tip${warn ? ' warn' : ''}`;
+    hint.hidden = false;
+  };
+  // 新开门卡会话：开场白「/bug-gate 原话」预填好、不会自动发送
+  const fresh = () => {
+    const v = input.value.trim();
+    location.href = `claude://code/new?q=${encodeURIComponent(gateCmd(v))}`;
+    say('Claude app 新开了一个会话，开场白已经填好：把文件夹选成 mpd-control，再按发送。');
+  };
+  const open = async () => {
+    const v = input.value.trim();
+    if (!v) return void (location.href = href);
+    const text = gateCmd(v);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      input.value = text;
+      input.select();
+      return say('没复制上：整段已选中，按 ⌘C 复制，再点「复制并打开门卡」', true);
+    }
+    location.href = href;
+    input.value = '';
+    label();
+    say('已复制：在门卡会话里按 ⌘V，再按回车。');
+  };
+  const goBtn = h('button', { type: 'button', class: 'pop-go', onclick: href ? open : fresh }, '新开门卡会话');
+  const label = () => href && (goBtn.textContent = input.value.trim() ? '复制并打开门卡' : '打开门卡');
+  label();
+  input.addEventListener('input', label);
+  const liveLine =
+    g.live === 'busy'
+      ? h('p', { class: 'pop-tip' }, '门卡正在处理上一条，新的贴进去会排在后面。')
+      : g.live === 'many'
+        ? h('p', { class: 'pop-tip warn' }, `有好几个会话叫「${g.title}」，按钮打开的是转发台账里记的那个。`)
+        : null;
+
+  // 没结束的条目，按需求分组
+  const items = g.items || [];
+  const byKey = new Map();
+  for (const it of items) {
+    const k = it.key || '（还没认出需求）';
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(it);
+  }
+  const groups = [...byKey].map(([k, list]) => {
+    const d = (state.list || []).find((x) => x.key === k);
+    const ctl = claudeHref(list[0].control);
+    return h(
+      'div',
+      { class: 'gate-group' },
+      h(
+        'div',
+        { class: 'gate-group-head' },
+        d ? h('a', { href: `#/${encodeURIComponent(k)}`, onclick: () => ($('gateMenu').open = false) }, k) : h('span', null, k),
+        d ? h('span', { class: 'gate-name' }, cleanName(d.name)) : null,
+        ctl ? h('a', { class: 'gate-ctl', href: ctl, title: '在 Claude app 里打开这个需求的总控' }, '总控') : null,
+      ),
+      list.map((it) =>
+        h(
+          'div',
+          { class: 'gate-item' },
+          h(
+            'div',
+            { class: 'gate-line' },
+            h('span', { class: `status${GATE_NEEDS_YOU.has(gateShown(it)) ? ' warn' : ''}`, title: gateShown(it) !== it.status ? `门卡台账写的是「${it.status}」，${it.others ? `拆出的测试问题都是${it.others.join('、')}修` : '这里按需求台账里测试问题的进度显示'}` : null }, gateShown(it) || '?'),
+            GATE_DO[gateShown(it)] ? h('span', { class: 'gate-do' }, GATE_DO[gateShown(it)]) : null,
+            h('span', { class: 'gate-sum', title: [it.id, it.source].filter(Boolean).join(' · ') }, it.summary || it.id),
+            h('span', { class: 'gate-age', title: `收到 ${it.at}` }, gateAgo(it.at)),
+          ),
+          gateIssues(it, k),
+          it.updated ? h('div', { class: 'gate-upd', title: it.updated }, it.updated) : null,
+        ),
+      ),
+      gateChanges(list, false),
+    );
+  });
+
+  // replaceChildren 会把 null 当成文字「null」，先滤掉
+  $('gatePop').replaceChildren(
+    ...[
+      h('div', { class: 'pop-title' }, '把测试提的问题交给门卡'),
+      h(
+        'p',
+        { class: 'pop-tip' },
+        href
+          ? '门卡认出是哪个需求，转给它的总控，修好了再告诉你。点按钮会复制「/bug-gate 原话」并打开门卡会话，到那边按 ⌘V 再回车。'
+          : '还没有门卡会话：点按钮在 Claude app 里新开一个，开场白「/bug-gate 原话」已经填好、不会自动发送。门卡会把自己的会话记进转发台账，以后这里直接打开它。',
+      ),
+      input,
+      h('div', { class: 'pop-row' }, goBtn, href ? h('button', { type: 'button', class: 'pop-go ghost', title: '原来的门卡会话归档或删掉了才用：新会话接着用同一份转发台账', onclick: fresh }, '新开一个') : null),
+      hint,
+      liveLine,
+      h('div', { class: 'pop-title' }, items.length ? `还没结束的 ${items.length} 条` : '门卡转出去的问题都结束了'),
+      g.error ? h('p', { class: 'pop-tip warn' }, g.error) : null,
+      groups.length ? h('div', { class: 'gate-list' }, groups) : null,
+      gateDone(g),
+      h('p', { class: 'pop-tip' }, g.exists === false ? `还没有转发台账（${g.ledger || '~/.config/bug-gate/intake.md'}），门卡第一次用时会建。` : `门卡维护的转发台账 ${g.ledger || ''}，这里只读。状态以总控回执为准。`),
+    ].filter(Boolean),
+  );
+  if (hadFocus) input.focus();
 }
 
 function renderNotifyPop() {
@@ -1354,7 +2092,16 @@ function renderNotifyPop() {
   );
 }
 $('newMenu').addEventListener('toggle', (e) => e.target.open && (renderNewPop(), setTimeout(() => $('newPop').querySelector('input')?.focus(), 0)));
+// 打开时先用上次读到的画出来，读到最新的再重画（写了一半的字留着）
+$('gateMenu').addEventListener('toggle', async (e) => {
+  if (!e.target.open) return;
+  renderGatePop();
+  $('gatePop').querySelector('textarea')?.focus();
+  await loadGate();
+  if ($('gateMenu').open) renderGatePop();
+});
 $('notifyMenu').addEventListener('toggle', (e) => e.target.open && renderNotifyPop());
+for (const m of document.querySelectorAll('details.pop-menu')) m.addEventListener('toggle', syncScrollLock);
 $('notifyBtn').append(icon('bell'));
 
 $('searchIcon').append(icon('search'));
@@ -1380,10 +2127,11 @@ refreshBtn.addEventListener('click', refresh);
 window.addEventListener('hashchange', route);
 // 每 20 秒只读一次列表：更新 Dock 角标、发通知，不重画页面；test 构建每 30 秒读一次，只换提示区
 setInterval(() => loadList().then(renderChrome), 20_000);
+setInterval(loadGate, 60_000);
 setInterval(loadBuilds, 30_000);
 setInterval(() => {
-  // 展开着的折叠区在自动刷新时会被收起，所以有展开的就先不刷新
-  if (!app.querySelector('details[open]')) refresh();
+  // 展开着的折叠区、写到一半的答复在自动刷新时会被收起，所以有这些就先不刷新
+  if (!app.querySelector('details[open], .reply-box:not([hidden])')) refresh();
 }, 60_000);
 
 (async () => {
@@ -1393,4 +2141,5 @@ setInterval(() => {
   await loadList();
   await route();
   loadBuilds();
+  loadGate();
 })();
