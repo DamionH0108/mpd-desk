@@ -15,6 +15,7 @@ import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
 import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
 import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
+import { DRY_RUN_ONLY, authStatus, findGroups, findMember, groupBody, idemKey, keyNumber, sendToGroup, textHash } from './lib/dingtalk.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
 const BUILD_STAGES = new Set(['开发中', '待测试', '测试中', '待上线']);
@@ -24,6 +25,8 @@ const PUBLIC = path.join(here, 'public');
 // 控制台试写的简报草稿（台账里没有 brief 时才用），只在 mpd-desk 里，不写进台账
 const DRAFTS = path.join(here, 'drafts');
 const REPLIES = process.env.MPD_REPLIES_DIR || path.join(here, 'replies');
+// 控制台发到钉钉群的记录（含钉钉的群 id 和人 id，只留本机）；总控更新简报前读它，把送达的当作已发
+const SENT = process.env.MPD_SENT_DIR || path.join(here, 'sent');
 const PORT = Number(process.env.MPD_DESK_PORT || 3210);
 const CONTROL = process.env.MPD_CONTROL_DIR || path.join(os.homedir(), 'LocalWork', 'Projects', 'mpd-control');
 const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -289,6 +292,106 @@ async function saveReply(req, res, key) {
   }
 }
 
+// ---------- 发到群：待办里「要发的话」以用户本人身份发到需求的钉钉群 ----------
+// 正文和收件人姓名都从台账读（不收页面传来的正文），页面只传是哪条待办、选了哪个人、看到的正文摘要
+function readSent(key) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(SENT, `${key}.json`), 'utf8'));
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+function allSent() {
+  const out = {};
+  let names = [];
+  try {
+    names = fs.readdirSync(SENT);
+  } catch {
+    return out;
+  }
+  for (const f of names) {
+    const m = /^(.+)\.json$/.exec(f);
+    // 页面只要看「发没发、发到哪个群、@ 了谁、送没送达」，不带钉钉的群 id 和人 id
+    if (m && KEY_RE.test(m[1])) out[m[1]] = readSent(m[1]).map(({ conversationId, atOpenId, userId, ...rest }) => rest);
+  }
+  return out;
+}
+function needOf(key, body) {
+  const one = loadOne(CONTROL, key, DRAFTS);
+  const list = one?.summary?.brief?.needsYou || [];
+  const ref = String(body.ref || '');
+  const doText = String(body.do || '');
+  return list.find((n) => n.ref === ref && n.do === doText) || null;
+}
+async function dingtalk(req, res, key, action) {
+  if (!ORIGINS.has(req.headers.origin || '')) return send(res, 403, { error: '只接受控制台自己页面的请求' });
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: '只接受 JSON' });
+  if (!KEY_RE.test(key)) return send(res, 400, { error: '单号格式不对' });
+  try {
+    const body = JSON.parse(await readBody(req, 16 * 1024));
+    const n = needOf(key, body);
+    if (!n) return send(res, 404, { error: '台账里找不到这条待办，可能总控刚改过，刷新一下' });
+    if (!n.message) return send(res, 400, { error: '这条待办没写要发的话' });
+    const auth = await authStatus();
+    if (!auth.ok) return send(res, 400, { error: auth.error });
+    const found = await findGroups(key);
+    if (!found.ok) return send(res, 400, { error: found.error });
+    const num = keyNumber(key);
+    if (!found.groups.length) return send(res, 400, { error: `没找到群名里带【${num}】的钉钉群：建群或改群名时带上【${num}】，再点一次` });
+    const who = String(n.to || '').trim();
+    // 每个候选群里找一次要 @ 的人（一般只有一个群）
+    const atOf = async (g) => {
+      if (!who) return null;
+      const m = await findMember(g.cid, who);
+      if (!m.ok) throw new Error(m.error);
+      return m.member;
+    };
+    const hash = textHash(n.message);
+    if (action === 'preview') {
+      const groups = [];
+      for (const g of found.groups) {
+        const at = await atOf(g);
+        groups.push({ token: g.token, name: g.name, memberCount: g.memberCount, external: g.external, at: at ? at.name : '' });
+      }
+      return send(res, 200, { text: n.message, textHash: hash, to: who, groups, dryRunOnly: DRY_RUN_ONLY });
+    }
+    // 发送：正文要和预览时看到的一样，群要是按单号搜出来的那几个之一
+    if (String(body.textHash || '') !== hash) return send(res, 409, { error: '要发的话刚被总控改过，重新点一次看新内容' });
+    const group = found.groups.find((g) => g.token === String(body.group || ''));
+    if (!group) return send(res, 400, { error: '选的群不在搜索结果里，重新点一次' });
+    const at = await atOf(group);
+    if (String(body.at || '') !== (at ? at.name : '')) return send(res, 409, { error: '要 @ 的人和刚才看到的不一样，重新点一次' });
+    const out = await sendToGroup({ group, text: n.message, atOpenId: at ? at.openId : '', idem: idemKey(key, n.ref, group.cid, groupBody(n.message, at ? at.openId : '')) });
+    if (!out.ok) return send(res, 400, { error: out.error });
+    const item = {
+      id: crypto.randomUUID(),
+      at: new Date().toISOString(),
+      refs: (n.items || []).map((it) => it.id).filter(Boolean).length ? n.items.map((it) => it.id).filter(Boolean) : [n.ref].filter(Boolean),
+      do: n.do,
+      group: group.name,
+      external: group.external,
+      to: at ? at.name : '',
+      conversationId: group.cid,
+      atOpenId: at ? at.openId : '',
+      textHash: hash,
+      dryRun: Boolean(out.dryRun),
+      deliveryStatus: out.deliveryStatus,
+      openMessageId: out.openMessageId,
+    };
+    const list = readSent(key);
+    list.push(item);
+    fs.mkdirSync(SENT, { recursive: true });
+    const file = path.join(SENT, `${key}.json`);
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(list, null, 2));
+    fs.renameSync(`${file}.tmp`, file);
+    const { conversationId, atOpenId, ...shown } = item;
+    return send(res, 200, { item: shown });
+  } catch (e) {
+    return send(res, 400, { error: e.message });
+  }
+}
+
 const server = http.createServer((req, res) => {
   // 只认本机地址访问，防止别的网站借 DNS 重绑定读本机文件
   if (!HOSTS.has(req.headers.host || '')) return send(res, 403, { error: '只能用 127.0.0.1 或 localhost 访问' });
@@ -300,8 +403,11 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && rp) return void saveReply(req, res, decodeURIComponent(rp[1]));
   const ri = /^\/api\/replies\/([^/]+)\/images$/.exec(url.pathname);
   if (req.method === 'POST' && ri) return void saveReplyImage(req, res, decodeURIComponent(ri[1]));
-  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: '只支持 GET（审查标记和答复记录除外）' });
+  const dt = /^\/api\/dingtalk\/([^/]+)\/(preview|send)$/.exec(url.pathname);
+  if (req.method === 'POST' && dt) return void dingtalk(req, res, decodeURIComponent(dt[1]), dt[2]);
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: '只支持 GET（审查标记、答复记录和发到群除外）' });
   if (url.pathname === '/api/replies') return send(res, 200, allReplies());
+  if (url.pathname === '/api/sent') return send(res, 200, allSent());
   const rg = /^\/api\/replies\/([^/]+)\/images\/([^/]+)$/.exec(url.pathname);
   if (rg) {
     const key = decodeURIComponent(rg[1]);

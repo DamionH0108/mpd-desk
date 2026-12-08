@@ -797,6 +797,19 @@ body.is-review main { flex: 1; min-height: 0; display: flex; flex-direction: col
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere;
 }
 .reply-done-text { color: var(--text-2); }
+/* 发到群：确认框（群、要 @ 的人、正文、确认发送）和发出后的一行记录 */
+.ding-box { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+.ding-box[hidden], .ding-done[hidden] { display: none; }
+.ding-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.ding-people { font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+.ding-person { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.ding-text { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--bg); font: inherit; font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; }
+.ding-hint { font-size: 12px; line-height: 1.5; color: var(--muted); }
+.ding-error { font-size: 12px; line-height: 1.5; color: var(--warn); }
+.ding-warn { font-size: 12px; line-height: 1.5; color: var(--warn); }
+.ding-ext { margin-left: 6px; font-size: 11px; font-weight: 600; line-height: 18px; padding: 0 6px; border-radius: 5px; color: var(--warn); background: var(--warn-soft); }
+.ding-done { margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--ok); }
+.reply-send:disabled { opacity: 0.5; cursor: default; }
 .brief-replies { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
 .brief-replies h3 { margin: 0 0 2px; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
 .brief-replies h3 .count { font-size: 11.5px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 99px; padding: 0 7px; line-height: 18px; }

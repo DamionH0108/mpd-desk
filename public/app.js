@@ -923,6 +923,26 @@ async function loadReplies() {
     if (res.ok) state.replies = await res.json();
   } catch {}
 }
+// 控制台发到钉钉群的记录（服务端 sent/，不带钉钉的群 id 和人 id）
+state.sent = {};
+async function loadSent() {
+  try {
+    const res = await fetch('/api/sent', { cache: 'no-store' });
+    if (res.ok) state.sent = await res.json();
+  } catch {}
+}
+function sentFor(n, d) {
+  const refs = refsOf(n);
+  return newestFirst((state.sent[d.key] || []).filter((r) => (refs.length ? (r.refs || []).some((x) => refs.includes(x)) : r.do === n.do)));
+}
+async function dingPost(key, action, body) {
+  const res = await fetch(`/api/dingtalk/${encodeURIComponent(key)}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+  return out;
+}
+const DELIVERY = { delivered: '已送达', 'dry-run': '只模拟，没有真发' };
+
 async function saveReply(key, rec) {
   const res = await fetch(`/api/replies/${encodeURIComponent(key)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rec) });
   const out = await res.json().catch(() => ({}));
@@ -1028,17 +1048,16 @@ function replyParts(n, d) {
   );
   // 一点就答的按钮，点一下就走「发给总控」那一套，不用打字；要补充（对方回了什么、改了措辞再发）还是点「回复总控」写。
   // - 总控在台账里写了 answers（如「要」「不要」）：每个选项一个按钮，描边，顺序不代表推荐；
-  // - 否则带「要发的话」的待办给一个实心按钮：「告诉 / 发 / 问…」开头的叫「已发」，其它（如「让测试环境重新部署…」，可能是自己动手）叫「办好了」
-  const doText = str(n.do).trim();
-  const quickWord = /^(告诉|问|催|找|回|通知|提醒|发|转)/.test(doText) || /(发给|发消息|发一条|转给|转发|告诉|知会|同步给)/.test(doText) ? '已发' : '办好了';
-  const choices = (n.answers || []).length ? n.answers : n.message ? [quickWord] : [];
-  const quick = choices.map((a) =>
+  // - 否则带「要发的话」的待办给「发到群」，不再给「已发」：用「发到群」发的总控读发送记录，在群里手动发的总控自己读群消息认出来，
+  //   在群外发的（私聊、当面说）用「回复总控」说一声
+  const ding = n.message && !(n.answers || []).length ? dingParts(n, d, note) : null;
+  const quick = (n.answers || []).map((a) =>
     h(
       'button',
       {
-        class: `reply-quick ${(n.answers || []).length ? 'choice' : ''}`,
+        class: 'reply-quick choice',
         type: 'button',
-        title: `${a === '已发' && !(n.answers || []).length ? '已经把要发的话发出去了：' : a === '办好了' && !(n.answers || []).length ? '这件事已经办好了：' : ''}复制好「${a}」这句答复，并打开这个需求的总控`,
+        title: `复制好「${a}」这句答复，并打开这个需求的总控`,
         onclick: (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -1104,7 +1123,112 @@ function replyParts(n, d) {
     }
   }
   // 快捷按钮和「回复总控」包成一组，靠右，窄卡片里要换行就一起换
+  if (ding) return { btn: h('span', { class: 'reply-actions' }, ding.btn, btn), note: h('div', null, ding.note, note), box: h('div', null, ding.box, box) };
   return { btn: h('span', { class: 'reply-actions' }, quick, btn), note, box };
+}
+
+// 「发到群」：点开先按单号找这个需求的钉钉群（群名里带【单号数字】），给你看群、要 @ 的人和正文；点「确认发送」才发（先模拟核对，对上了再真发）。
+// 发出后记一条答复「已发到钉钉群…」，总控更新简报时读发送记录把这条待办关掉，不用再去总控按 ⌘V
+function dingParts(n, d, replyNote) {
+  const done = h('div', { class: 'ding-done' });
+  const box = h('div', { class: 'ding-box', hidden: true });
+  const num = (/(\d+)$/.exec(d.key) || [])[1] || d.key;
+  const sentLine = (r) => `${r.group ? `群「${r.group}」` : '群'}${r.to ? `，@${r.to}` : ''}，${DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`}`;
+  function fillDone() {
+    const list = sentFor(n, d);
+    const last = list.find((r) => !r.dryRun) || list[0];
+    done.hidden = !last;
+    if (last) done.textContent = `${shortTime(last.at)} 已发到${sentLine(last)}`;
+    btn.textContent = last && !last.dryRun ? '已发到群' : '发到群';
+  }
+  const btn = h(
+    'button',
+    {
+      class: 'reply-quick',
+      type: 'button',
+      title: `以你本人身份发到群名带【${num}】的钉钉群${n.to ? `，并 @${n.to}` : ''}；发之前先给你看群和正文`,
+      onclick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (box.hidden) open();
+        else box.hidden = true;
+      },
+    },
+    '发到群',
+  );
+  const close = () => (box.hidden = true);
+  async function open() {
+    box.hidden = false;
+    box.replaceChildren(h('div', { class: 'ding-hint' }, `在钉钉里找群名带【${num}】的群…`));
+    let pv;
+    try {
+      pv = await dingPost(d.key, 'preview', { ref: n.ref, do: n.do });
+    } catch (e) {
+      box.replaceChildren(h('div', { class: 'ding-error' }, e.message), h('div', { class: 'reply-row' }, h('button', { class: 'reply-cancel', type: 'button', onclick: close }, '收起')));
+      return;
+    }
+    let picked = pv.groups.length === 1 ? pv.groups[0] : null;
+    const atLine = h('div', { class: 'ding-hint' });
+    const shown = h('pre', { class: 'ding-text' });
+    const fillPick = () => {
+      shown.textContent = `${picked && picked.at ? `@${picked.at} ` : ''}${pv.text}`;
+      atLine.className = pv.to && picked && !picked.at ? 'ding-warn' : 'ding-hint';
+      atLine.textContent = !pv.to ? '待办没写收件人，不 @ 人。' : !picked ? '' : picked.at ? `会 @${picked.at}。` : `群里没找到「${pv.to}」，这条不会 @ 人。`;
+      sendBtn.disabled = !picked;
+    };
+    const groupLabel = (g) => [h('b', null, g.name), ` · ${g.memberCount} 人`, g.external ? h('span', { class: 'ding-ext', title: '外部群：群里可能有公司外的人' }, '外部群') : ''];
+    const sendBtn = h('button', { class: 'reply-send', type: 'button', disabled: true, onclick: () => confirm() }, pv.dryRunOnly ? '模拟发送' : '确认发送');
+    const groups = h(
+      'div',
+      { class: 'ding-people' },
+      pv.groups.length === 1
+        ? h('div', null, ...groupLabel(pv.groups[0]))
+        : [
+            h('div', { class: 'ding-hint' }, `群名带【${num}】的群有 ${pv.groups.length} 个，选一个：`),
+            ...pv.groups.map((g) =>
+              h('label', { class: 'ding-person' }, h('input', { type: 'radio', name: `ding-${d.key}-${n.ref}`, value: g.token, onchange: () => ((picked = g), fillPick()) }), ...groupLabel(g)),
+            ),
+          ],
+    );
+    const hint = h('div', { class: 'ding-hint' }, pv.dryRunOnly ? '这个控制台只模拟发送（MPD_DESK_DWS_DRY_RUN），不会真发出去。' : '以你本人身份发到群里，发出后撤不回。');
+    box.replaceChildren(
+      h('div', { class: 'ding-label' }, '发到'),
+      groups,
+      atLine,
+      h('div', { class: 'ding-label' }, '正文'),
+      shown,
+      hint,
+      h('div', { class: 'reply-row' }, h('button', { class: 'reply-cancel', type: 'button', onclick: close }, '取消'), sendBtn),
+    );
+    fillPick();
+    async function confirm() {
+      if (!picked) return;
+      sendBtn.disabled = true;
+      sendBtn.textContent = '正在发…';
+      try {
+        const out = await dingPost(d.key, 'send', { ref: n.ref, do: n.do, group: picked.token, at: picked.at || '', textHash: pv.textHash });
+        (state.sent[d.key] ||= []).push(out.item);
+        fillDone();
+        close();
+        if (!out.item.dryRun) {
+          // 记成一条答复，详情页「我的答复」里能看到总控处理没有
+          saveReply(d.key, { refs: refsOf(n), field: n.refField || '', do: n.do || '', answer: `已发到钉钉${sentLine(out.item)}`, images: [] })
+            .then((item) => {
+              (state.replies[d.key] ||= []).push(item);
+              fillReplied(replyNote, repliesFor(n, d));
+            })
+            .catch(() => {});
+        }
+      } catch (e) {
+        sendBtn.disabled = false;
+        sendBtn.textContent = pv.dryRunOnly ? '模拟发送' : '确认发送';
+        hint.className = 'ding-error';
+        hint.textContent = `没发出去：${e.message}`;
+      }
+    }
+  }
+  fillDone();
+  return { btn, note: done, box };
 }
 
 // 详情页「我的答复」：这个需求在控制台里写过的全部答复，新的在前。
@@ -1589,7 +1713,7 @@ function applyTheme() {
 
 async function loadList() {
   try {
-    const [res] = await Promise.all([fetch('/api/demands', { cache: 'no-store' }), loadReplies()]);
+    const [res] = await Promise.all([fetch('/api/demands', { cache: 'no-store' }), loadReplies(), loadSent()]);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     state.list = data.demands;
@@ -2157,8 +2281,8 @@ setInterval(() => loadList().then(renderChrome), 20_000);
 setInterval(loadGate, 60_000);
 setInterval(loadBuilds, 30_000);
 setInterval(() => {
-  // 展开着的折叠区、写到一半的答复在自动刷新时会被收起，所以有这些就先不刷新
-  if (!app.querySelector('details[open], .reply-box:not([hidden])')) refresh();
+  // 展开着的折叠区、写到一半的答复、正在核对的钉钉发送在自动刷新时会被收起，所以有这些就先不刷新
+  if (!app.querySelector('details[open], .reply-box:not([hidden]), .ding-box:not([hidden])')) refresh();
 }, 60_000);
 
 (async () => {
