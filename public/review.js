@@ -385,15 +385,17 @@ export function createReview({ h, icon, app }) {
     return panel;
   }
 
-  // 这份材料基于哪个提交、分支之后又有几个提交：过期了才显示
+  // 这份材料基于哪个提交、分支之后又有几个提交：过期了才显示；基准还没推送时给一行灰色说明
   function basisNote(page) {
     const b = page && page.basis;
+    if (b && b.state === 'current' && b.unpushed)
+      return h('div', { class: 'basis-note basis-note-info', title: `基准来自：${b.from}` }, h('span', { class: 'basis-chip' }, '未推送'), h('span', null, `这份${page.label}基于 ${b.sha}（${b.repo}），就是本地分支现在的代码，还没推送到 origin。推送前审代码时是正常的。`));
     if (!b || (b.state !== 'stale' && b.state !== 'diverged')) return null;
     const when = b.latestAt ? new Date(b.latestAt).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
     const text =
       b.state === 'diverged'
         ? `这份${page.label}基于 ${b.sha}（${b.repo}），但分支历史变了，这个提交已经不在分支上，内容可能对不上。`
-        : `这份${page.label}基于 ${b.sha}（${b.repo}），分支之后又有 ${b.ahead} 个提交，最新是「${b.latestSubject}」（${when}）。内容可能和现在的代码对不上。`;
+        : `这份${page.label}基于 ${b.sha}（${b.repo}${b.unpushed ? '，还没推送' : ''}），分支之后又有 ${b.ahead} 个提交，最新是「${b.latestSubject}」（${when}）。内容可能和现在的代码对不上。`;
     return h('div', { class: 'basis-note', title: `基准来自：${b.from}` }, h('span', { class: 'basis-chip' }, '已过期'), h('span', null, text));
   }
 
