@@ -931,9 +931,10 @@ async function loadSent() {
     if (res.ok) state.sent = await res.json();
   } catch {}
 }
+// 用户在钉钉里撤回的（记录上 recalled: true）不算发过
 function sentFor(n, d) {
   const refs = refsOf(n);
-  return newestFirst((state.sent[d.key] || []).filter((r) => (refs.length ? (r.refs || []).some((x) => refs.includes(x)) : r.do === n.do)));
+  return newestFirst((state.sent[d.key] || []).filter((r) => !r.recalled && (refs.length ? (r.refs || []).some((x) => refs.includes(x)) : r.do === n.do)));
 }
 async function dingPost(key, action, body) {
   const res = await fetch(`/api/dingtalk/${encodeURIComponent(key)}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -1255,7 +1256,7 @@ function askParts(n, d, replyNote) {
   const box = h('div', { class: 'ding-box', hidden: true });
   const line = (r) => `问卷 #${r.askId} 单聊发给 ${r.to}，${DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`}${r.group ? `；群「${r.group}」${r.note === 'delivered' ? '已补一句' : r.note === 'dry-run' ? '补一句（只模拟）' : `补一句：${r.note}`}` : '；没找到需求群，群里没补'}`;
   function fillDone() {
-    const list = sentFor(n, d).filter((r) => r.kind === 'ask');
+    const list = sentFor(n, d).filter((r) => r.kind === 'ask' && r.askId === n.ask);
     const last = list.find((r) => !r.dryRun) || list[0];
     done.hidden = !last;
     if (last) done.textContent = `${shortTime(last.at)} ${line(last)}`;
