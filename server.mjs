@@ -536,11 +536,8 @@ async function dingtalk(req, res, key, action) {
 // 只看控制台往群里发过消息的需求（发送记录里有群 id），已上线的不看。从台账 groupReadAt（总控读到哪）之后读起，
 // 没有就从第一次发到群的时候读起；挑出别人发的、@ 你或引用你消息的。给页面的不带钉钉 id。
 // 页面每 30 秒问一次：消息每个需求缓存 25 秒，群成员（很少变）缓存 10 分钟，登录状态缓存 1 分钟；同一时间只读一轮，后来的等这一轮的结果
-const pad2 = (x) => String(x).padStart(2, '0');
-const localStamp = (ms) => {
-  const t = new Date(ms);
-  return `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())} ${pad2(t.getHours())}:${pad2(t.getMinutes())}:${pad2(t.getSeconds())}`;
-};
+// 钉钉命令行的时间是 UTC+8、不带时区：发送记录的 ISO 时间先换成它，才能跟消息的 createTime 比
+const dingStamp = (ms) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
 const groupCache = new Map();
 const STAMP_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 function readSeen(key) {
@@ -576,7 +573,7 @@ async function groupRepliesOf(key, auth) {
   const hit = groupCache.get(key);
   if (hit && hit.value.readAt === readAt && hit.seen === seen && Date.now() - hit.at < 25_000) return hit.value;
   const first = sent.map((r) => Date.parse(r.at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
-  const since = readAt ? `${readAt}:00` : localStamp(first || Date.now());
+  const since = readAt ? `${readAt}:00` : dingStamp(first || Date.now());
   let value;
   try {
     const got = await groupMessagesSince(cid, since);
