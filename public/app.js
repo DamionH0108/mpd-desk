@@ -1258,7 +1258,11 @@ function dingParts(n, d, replyNote) {
 function askParts(n, d, replyNote) {
   const done = h('div', { class: 'ding-done' });
   const box = h('div', { class: 'ding-box', hidden: true });
-  const line = (r) => `问卷 #${r.askId} 单聊发给 ${r.to}，${DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`}${r.group ? `；群「${r.group}」${r.note === 'delivered' ? '已补一句' : r.note === 'dry-run' ? '补一句（只模拟）' : `补一句：${r.note}`}` : '；没找到需求群，群里没补'}`;
+  const dl = (r) => DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`;
+  const line = (r) =>
+    r.mode === 'group'
+      ? `问卷 #${r.askId} 发到群「${r.group}」，@${r.to}，${dl(r)}`
+      : `问卷 #${r.askId} 单聊发给 ${r.to}，${dl(r)}${r.group ? `；群「${r.group}」${r.note === 'delivered' ? '已补一句' : r.note === 'dry-run' ? '补一句（只模拟）' : `补一句：${r.note}`}` : '；没找到需求群，群里没补'}`;
   function fillDone() {
     const list = sentFor(n, d).filter((r) => r.kind === 'ask' && r.askId === n.ask);
     const last = list.find((r) => !r.dryRun) || list[0];
@@ -1271,7 +1275,7 @@ function askParts(n, d, replyNote) {
     {
       class: 'reply-quick',
       type: 'button',
-      title: `把问卷 #${n.ask} 的链接以你本人身份单聊发给收件人，需求群里补一句；发之前先给你看`,
+      title: `把问卷 #${n.ask} 的链接以你本人身份发到需求群并 @ 收件人（不在群里就单聊发）；发之前先给你看`,
       onclick: (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1294,13 +1298,27 @@ function askParts(n, d, replyNote) {
     }
     let person = pv.person;
     const sendBtn = h('button', { class: 'reply-send', type: 'button', disabled: true, onclick: () => confirm() }, pv.dryRunOnly ? '模拟发送' : '确认发送');
-    const noteBox = h('pre', { class: 'ding-text' });
+    const msgs = h('div', { class: 'ding-msgs' });
     const personNote = h('div', { class: 'ding-hint' });
     const groupOf = () => pv.groups.find((g) => g.token === pv.group);
+    // 要发的消息跟着选的人变：在群里 → 群里 @ 他发链接（一条）；不在群里 → 单聊发链接，群里补一句
     const fill = () => {
       const p = pv.people.find((x) => x.token === person);
       sendBtn.disabled = !p || (pv.groups.length > 1 && !pv.group);
-      noteBox.textContent = p ? `${p.inGroup ? `@${p.name} ` : ''}${p.note}` : '（先选发给谁）';
+      const pick = pv.groups.length > 1 && !pv.group ? groupLine : null;
+      // 原生 replaceChildren 不跳过空值、不展开数组，先整理一遍
+      const put = (...xs) => msgs.replaceChildren(...xs.flat(Infinity).filter((x) => x != null && x !== false));
+      if (!p) put(h('div', { class: 'ding-sec' }, '会发出去的消息'), pick, h('div', { class: 'ding-hint' }, '先选发给谁。'));
+      else if (p.mode === 'group')
+        put(h('div', { class: 'ding-sec' }, '会发出去的消息', h('span', { class: 'ding-sec-note' }, '一条，发在需求群里')), h('div', { class: 'ding-label' }, `发到需求群，@${p.name}`), groupLine, h('pre', { class: 'ding-text' }, `@${p.name} ${p.text}`));
+      else
+        put(
+          h('div', { class: 'ding-sec' }, '会发出去的消息', h('span', { class: 'ding-sec-note' }, p.note ? `${p.name}不在需求群里：单聊发链接，群里补一句` : '没找到需求群：只单聊发')),
+          pick,
+          h('div', { class: 'ding-label' }, `单聊给 ${p.name}（带问卷链接）`),
+          h('pre', { class: 'ding-text' }, p.text),
+          p.note ? [h('div', { class: 'ding-label' }, '需求群里补一句'), groupLine, h('pre', { class: 'ding-text' }, p.note)] : null,
+        );
       const named = pv.to || pv.who;
       personNote.className = person ? 'ding-hint' : 'ding-warn';
       personNote.textContent = person ? '' : named && named !== '你' ? `待办写的是「${named}」，没对上，选一下发给谁。` : '选一下发给谁。';
@@ -1362,12 +1380,7 @@ function askParts(n, d, replyNote) {
       h('div', { class: 'ding-at' }, h('span', { class: 'ding-label' }, '发给'), select),
       personNote,
       qbox,
-      h('div', { class: 'ding-sec' }, '会发出去的两条消息'),
-      h('div', { class: 'ding-label' }, '单聊（带问卷链接）'),
-      h('pre', { class: 'ding-text' }, pv.text),
-      h('div', { class: 'ding-label' }, '需求群里补一句'),
-      groupLine,
-      pv.groups.length ? noteBox : null,
+      msgs,
       hint,
       h('div', { class: 'reply-row' }, h('button', { class: 'reply-cancel', type: 'button', onclick: close }, '取消'), sendBtn),
     );
@@ -1377,7 +1390,7 @@ function askParts(n, d, replyNote) {
       sendBtn.disabled = true;
       sendBtn.textContent = '正在发…';
       try {
-        const out = await dingPost(d.key, 'send', { ref: n.ref, do: n.do, group: pv.group, person, textHash: pv.textHash });
+        const out = await dingPost(d.key, 'send', { ref: n.ref, do: n.do, group: pv.group, person, textHash: pv.people.find((x) => x.token === person)?.textHash || '' });
         (state.sent[d.key] ||= []).push(out.item);
         fillDone();
         close();

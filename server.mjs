@@ -337,7 +337,8 @@ function recordSent(key, item) {
   return shown;
 }
 
-// 发问卷：链接单聊发给收件人，需求群里再补一句「已单聊发你问卷」（收件人在群里就 @ 他）。
+// 发问卷（用户 12-08 定：群里都是自己人）：收件人在需求群里，就在群里 @ 他发链接，一条消息；
+// 不在群里（或没找到需求群）才单聊发给他，群里再补一句「已单聊给某某发了问卷」。
 // 链接来自本机 asks/<单号>.json；问卷在问卷工具里还得是「还没填」
 async function askAction(res, key, action, body, n) {
   const link = askLink(key, n.ask);
@@ -349,8 +350,7 @@ async function askAction(res, key, action, body, n) {
   const count = (mine && mine.qids.length) || link.questions || (n.items || []).length || 1;
   const one = loadOne(CONTROL, key, DRAFTS);
   const title = String(one?.summary?.name || '').trim();
-  const text = [`【需求确认】${key}${title ? ` ${title}` : ''}`, n.message || `有 ${count} 个问题需要你确认，点开选一下：`, link.url, '（14 天内有效，只能提交一次）'].join('\n');
-  const hash = textHash(text);
+  const head = [`【需求确认】${key}${title ? ` ${title}` : ''}`, n.message || `有 ${count} 个问题需要你确认，点开选一下：`, link.url];
   const found = await findGroups(key);
   const group = found.ok && found.groups.length === 1 ? found.groups[0] : found.ok && found.groups.length ? found.groups.find((g) => g.token === String(body.group || '')) || null : null;
   const to = String(n.to || '').trim();
@@ -369,7 +369,15 @@ async function askAction(res, key, action, body, n) {
     }
     return out;
   };
-  const note = (person) => `${person.inGroup ? '' : `已单聊给 ${person.name} `}${person.inGroup ? '已单聊发你' : '发了'} ${key} 的问卷（${count} 个问题）${person.inGroup ? '，麻烦抽空填一下。' : '。'}`;
+  // 每个候选人怎么发：在群里 → 群里 @ 他发链接；否则单聊发链接，有需求群就在群里补一句
+  const planOf = (p) => {
+    if (group && p.inGroup) {
+      const text = [...head, `（这份问卷只请${p.name}填，只能提交一次，其他人请别点提交；14 天内有效）`].join('\n');
+      return { mode: 'group', text, hash: textHash(`group:${text}`), note: '' };
+    }
+    const text = [...head, '（14 天内有效，只能提交一次）'].join('\n');
+    return { mode: 'dm', text, hash: textHash(`dm:${text}`), note: group ? `已单聊给 ${p.name} 发了 ${key} 的问卷（${count} 个问题）。` : '' };
+  };
   if (action === 'preview') {
     const groups = found.ok ? found.groups.map((g) => ({ token: g.token, name: g.name, memberCount: g.memberCount, external: g.external })) : [];
     const people = await candidates(group);
@@ -379,26 +387,39 @@ async function askAction(res, key, action, body, n) {
       askId: n.ask,
       count,
       items: link.items,
-      text,
-      textHash: hash,
       to,
       who,
       groups,
       group: group ? group.token : '',
-      people: people.map((p) => ({ token: p.token, name: p.name, position: p.position || '', inGroup: p.inGroup, note: note(p) })),
+      people: people.map((p) => {
+        const pl = planOf(p);
+        return { token: p.token, name: p.name, position: p.position || '', inGroup: p.inGroup, mode: pl.mode, text: pl.text, textHash: pl.hash, note: pl.note };
+      }),
       person: def ? def.token : '',
       dryRunOnly: DRY_RUN_ONLY,
     });
   }
-  if (String(body.textHash || '') !== hash) return send(res, 409, { error: '问卷消息刚变过（总控改了台账或问卷），重新点一次' });
   if (found.ok && found.groups.length > 1 && !group) return send(res, 400, { error: '选的群不在搜索结果里，重新点一次' });
   const person = (await candidates(group)).find((p) => p.token === String(body.person || ''));
   if (!person) return send(res, 400, { error: '先选发给谁；选的人不在候选里就重新点一次' });
+  const plan = planOf(person);
+  if (String(body.textHash || '') !== plan.hash) return send(res, 409, { error: '问卷消息刚变过（总控改了台账或问卷，或群成员变了），重新点一次' });
+  const refs = (n.items || []).map((it) => it.id).filter(Boolean).length ? n.items.map((it) => it.id).filter(Boolean) : [n.ref].filter(Boolean);
+  const base = { id: crypto.randomUUID(), at: new Date().toISOString(), kind: 'ask', mode: plan.mode, askId: n.ask, refs, do: n.do, to: person.name, personOpenId: person.openId, group: group ? group.name : '', conversationId: group ? group.cid : '', textHash: plan.hash };
+  if (plan.mode === 'group') {
+    // 一条：群里 @ 收件人发链接，先模拟核对群、正文和 @ 的人
+    const gp = await prepareGroup({ group, text: plan.text, atOpenId: person.openId, idem: idemKey(key, `ask${n.ask}`, group.cid, groupBody(plan.text, person.openId)) });
+    if (!gp.ok) return send(res, 400, { error: gp.error });
+    const out = await gp.send();
+    if (!out.ok) return send(res, 400, { error: out.error });
+    forgetAsks(key);
+    const item = recordSent(key, { ...base, external: group.external, dryRun: Boolean(out.dryRun), deliveryStatus: out.deliveryStatus, openMessageId: out.openMessageId, note: '' });
+    return send(res, 200, { item });
+  }
   // 两条都先模拟核对，对上了再真发：先单聊，送达了再在群里补一句
-  const dm = await preparePerson({ openId: person.openId, text, idem: `mpd-ask-${key}-${n.ask}-${person.token}` });
+  const dm = await preparePerson({ openId: person.openId, text: plan.text, idem: `mpd-ask-${key}-${n.ask}-${person.token}` });
   if (!dm.ok) return send(res, 400, { error: dm.error });
-  const noteText = note(person);
-  const gp = group ? await prepareGroup({ group, text: noteText, atOpenId: person.inGroup ? person.openId : '', idem: idemKey(key, `ask${n.ask}`, group.cid, groupBody(noteText, person.inGroup ? person.openId : '')) }) : null;
+  const gp = plan.note ? await prepareGroup({ group, text: plan.note, atOpenId: '', idem: idemKey(key, `ask${n.ask}`, group.cid, plan.note) }) : null;
   if (gp && !gp.ok) return send(res, 400, { error: `群里那句没核对上：${gp.error}` });
   const out = await dm.send();
   if (!out.ok) return send(res, 400, { error: out.error });
@@ -406,17 +427,7 @@ async function askAction(res, key, action, body, n) {
   if (gp && (out.dryRun || out.deliveryStatus === 'delivered')) noteOut = await gp.send();
   forgetAsks(key);
   const item = recordSent(key, {
-    id: crypto.randomUUID(),
-    at: new Date().toISOString(),
-    kind: 'ask',
-    askId: n.ask,
-    refs: (n.items || []).map((it) => it.id).filter(Boolean).length ? n.items.map((it) => it.id).filter(Boolean) : [n.ref].filter(Boolean),
-    do: n.do,
-    to: person.name,
-    personOpenId: person.openId,
-    group: group ? group.name : '',
-    conversationId: group ? group.cid : '',
-    textHash: hash,
+    ...base,
     dryRun: Boolean(out.dryRun),
     deliveryStatus: out.deliveryStatus,
     openMessageId: out.openMessageId,
