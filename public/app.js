@@ -1501,7 +1501,7 @@ function askInline(it, d) {
         const st = a ? ASK_ST[a.status] || a.status : v ? '问卷工具里没读到' : '读取中…';
         return h(
           'details',
-          { class: `need-ask st-${a ? a.status : 'unknown'}` },
+          { class: `need-ask st-${a ? a.status : 'unknown'}`, 'data-ask': String(ref.id) },
           h(
             'summary',
             null,
@@ -1522,10 +1522,11 @@ function askInline(it, d) {
 }
 
 // 经过里写着「问卷 Q9」的，点一下展开上面的问卷、跳到那一题
-function openAskCard(e, qid) {
+function openAskCard(e, qid, askId) {
   e.preventDefault();
   const box = e.currentTarget.closest('.need-items > li');
-  const det = box && [...box.querySelectorAll('.need-ask')].find((x) => x.querySelector(`.ask-card[data-qid="${qid}"]`));
+  const dets = box ? [...box.querySelectorAll('.need-ask')] : [];
+  const det = (askId && dets.find((x) => x.dataset.ask === String(askId) && x.querySelector(`.ask-card[data-qid="${qid}"]`))) || dets.find((x) => x.querySelector(`.ask-card[data-qid="${qid}"]`));
   if (!det) return;
   det.open = true;
   const card = det.querySelector(`.ask-card[data-qid="${qid}"]`);
@@ -1537,7 +1538,33 @@ function openAskCard(e, qid) {
 
 // 一个问题的经过（台账记录的 thread），按时间往下排；最后一行是这条待办现在到哪了
 const threadTime = (at) => (at.length > 10 ? `${at.slice(5, 10)} ${at.slice(11, 16)}` : at.slice(5) || at);
-function threadList(list, tail) {
+// about 写「问卷 Q9」「问卷 Q6、Q9」「问卷 #33 Q9」：每题一个标签，写上题目前几个字（题目在本机 asks/，读到了才有），点一下展开那一题
+const ABOUT_ASK_RE = /问卷\s*(?:#(\d+)\s*)?((?:Q\d+[\s、，,和]*)+)/;
+function aboutChips(about, key, asks) {
+  const m = ABOUT_ASK_RE.exec(about || '');
+  if (!m) return about ? h('span', { class: 'thread-about' }, about) : null;
+  const qids = m[2].match(/Q\d+/g);
+  return qids.map((qid) => {
+    // 哪份问卷：写了 #编号就用它；没写就找这条记录用的问卷里对应这一题的，再不行用第一份
+    const ref = (asks || []).find((r) => (m[1] ? r.id === Number(m[1]) : r.qids.includes(qid))) || (asks || [])[0];
+    const askId = m[1] ? Number(m[1]) : ref ? ref.id : null;
+    const q = h('span', { class: 'thread-about-q', hidden: true });
+    const btn = h('button', { class: 'thread-about is-link', type: 'button', title: '看问卷里这一题', onclick: (ev) => openAskCard(ev, qid, askId) }, `问卷 ${qid}`, q);
+    const fill = (v) => {
+      const a = v && v.ok ? v.asks.find((x) => x.id === askId) : null;
+      const item = a ? (a.items || []).find((x) => x.qid === qid) : null;
+      if (!item) return;
+      const short = String(item.title || '').replace(/[？?。.，,：:\s]+$/, '');
+      q.textContent = short.length > 14 ? `${short.slice(0, 14)}…` : short;
+      q.hidden = !short;
+      btn.title = `问卷${askId ? ` #${askId}` : ''} ${qid}：${item.title}（点开看选项）`;
+    };
+    if ((state.asks || {})[key]) fill(state.asks[key]);
+    else if (key) loadAsks(key).then(fill);
+    return btn;
+  });
+}
+function threadList(list, tail, key, asks) {
   return h(
     'ol',
     { class: 'need-thread' },
@@ -1550,11 +1577,7 @@ function threadList(list, tail) {
           'span',
           { class: 'thread-body' },
           e.who ? h('span', { class: `thread-who${e.who === '你' ? ' is-you' : e.who === '总控' ? ' is-ctl' : ''}` }, e.who) : null,
-          e.about
-            ? /问卷\s*(Q\d+)/.test(e.about)
-              ? h('button', { class: 'thread-about is-link', type: 'button', title: '看问卷里这一题', onclick: (ev) => openAskCard(ev, /问卷\s*(Q\d+)/.exec(e.about)[1]) }, e.about)
-              : h('span', { class: 'thread-about' }, e.about)
-            : null,
+          aboutChips(e.about, key, asks),
           h('span', { class: 'thread-what' }, e.what),
         ),
       ),
@@ -1565,6 +1588,8 @@ function threadList(list, tail) {
 
 // 展开后：为什么要做、对应的原题和经过、「没答复前的做法」、可以直接复制发出去的话
 function needDetail(n, d) {
+  const itemField = n.refField || 'openQuestions';
+  const itemLabel = SECTION_LABEL[itemField.split('.')[0]] || '记录';
   const stale = repliesFor(n, d)[0] || null;
   const items = (n.items || []).filter((it) => it.found && it.text);
   const sending = n.message && !n.ask && !(n.answers || []).length;
@@ -1613,10 +1638,15 @@ function needDetail(n, d) {
             h(
               'li',
               null,
-              h('div', { class: 'need-item-head' }, h('span', { class: 'mono' }, it.id), it.status ? statusOrStale(it.status, looseTone(it.status), stale) : null),
+              h(
+                'div',
+                { class: 'need-item-head' },
+                h('a', { class: 'mono need-item-id', href: `#/${encodeURIComponent(d.key)}/${tabOf(itemField)}/${encodeURIComponent(it.id)}`, title: `台账里的${itemLabel} ${it.id}，点开看完整记录（和问卷的题号 Q6、Q9 不是一回事）` }, `${itemLabel} ${it.id}`),
+                it.status ? statusOrStale(it.status, looseTone(it.status), stale) : null,
+              ),
               h('div', { class: 'need-item-text' }, it.text),
               (it.asks || []).length ? askInline(it, d) : null,
-              (it.thread || []).length ? threadList(it.thread, it.id === n.ref ? tail : '') : null,
+              (it.thread || []).length ? threadList(it.thread, it.id === n.ref ? tail : '', d.key, it.asks) : null,
               it.fallback ? h('div', { class: 'need-item-fallback' }, `没答复前：${it.fallback}`) : null,
             ),
           ),
