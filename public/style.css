@@ -621,6 +621,8 @@ a.need-item-id:hover { color: var(--accent); }
 .group-msg-text { margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
 .group-new.compact { padding: 8px 10px 10px; }
 .group-new.compact .group-new-sub { display: none; }
+.group-new-stale { color: var(--warn); }
+.group-new.compact .group-new-stale { display: inline; }
 .group-new.compact .group-msg-text { font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .needs.compact .need-item-text, .needs.compact .msg pre { font-size: 12px; }
 

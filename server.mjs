@@ -561,6 +561,8 @@ function isPolite(text, quote, quotedMine) {
 const memberCache = new Map();
 let authCache = null;
 let groupRound = null;
+// 每个需求最近一次读群成功的结果：读失败时先接着显示它，不让卡片上的回复忽然没了
+const groupGood = new Map();
 async function groupRepliesOf(key, auth) {
   const one = loadOne(CONTROL, key, DRAFTS);
   if (!one || one.summary.stage === '已上线') return null;
@@ -617,8 +619,13 @@ async function groupRepliesOf(key, auth) {
       .filter(Boolean);
     value = { readAt, group: sent[sent.length - 1].group || '', items };
   } catch (e) {
-    value = { readAt, group: sent[sent.length - 1].group || '', items: [], error: e.message };
+    // 读失败（dws 偶尔出错）：接着显示上次读到、还没过总控读到点和「不用管」的；不缓存，下一轮马上重读
+    const good = groupGood.get(key);
+    const items = good ? good.items.filter((it) => (!readAt || it.time.slice(0, 16) > readAt) && (!seen || it.time > seen)) : [];
+    console.error(`[群回复] ${key} 读群失败：${e.message}`);
+    return { readAt, group: sent[sent.length - 1].group || '', items, error: e.message, staleAt: good ? good.at : '' };
   }
+  groupGood.set(key, { at: new Date().toISOString(), items: value.items });
   groupCache.set(key, { at: Date.now(), seen, value });
   return value;
 }

@@ -1784,7 +1784,8 @@ function groupBlock(d, compact) {
   return h(
     'div',
     { class: `group-new${compact ? ' compact' : ''}` },
-    h('div', { class: 'group-new-head' }, h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }), h('b', null, `群里有 ${live.length} 条新回复`), h('span', { class: 'group-new-sub' }, g.readAt ? `${dingTime(g.readAt)} 之后的，总控还没读` : '总控还没记过读到哪，从第一次发到群算起'), h('span', { class: 'group-new-btns' }, skip, btn)),
+    h('div', { class: 'group-new-head' }, h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }), h('b', null, `群里有 ${live.length} 条新回复`), h('span', { class: 'group-new-sub' }, g.readAt ? `${dingTime(g.readAt)} 之后的，总控还没读` : '总控还没记过读到哪，从第一次发到群算起'),
+      g.error && g.staleAt ? h('span', { class: 'group-new-sub group-new-stale', title: `读群没成功：${g.error}` }, `这次读群没成功，先显示 ${shortTime(new Date(g.staleAt))} 读到的`) : null, h('span', { class: 'group-new-btns' }, skip, btn)),
     h(
       'ul',
       { class: 'group-new-list' },
