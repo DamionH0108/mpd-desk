@@ -540,7 +540,7 @@ details.fold > .fold-body { padding: 0 0 12px 16px; }
 .need-detail { margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
 .need-why { margin: 0; font-size: 13px; color: var(--text-2); }
 .need-items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
-.need-items > li { padding: 8px 10px; border-radius: var(--radius-sm); background: var(--line-soft); }
+.need-items > li { padding: 10px 12px 12px; border-radius: 8px; background: var(--line-soft); }
 .need-item-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
 .need-item-head .mono { font-size: 12px; color: var(--muted); }
 .need-item-text { font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
@@ -552,31 +552,49 @@ details.fold > .fold-body { padding: 0 0 12px 16px; }
 .msg pre { margin: 0; padding: 10px 12px; font: inherit; font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
 .msg-src { padding: 6px 10px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--line-soft); }
 .needs.compact .need-detail { gap: 8px; }
-.needs.compact .need-items > li { padding: 6px 8px; }
-.need-asks { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
-.need-ask { border-radius: 6px; background: var(--panel); padding: 6px 10px; }
-.need-ask > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; cursor: pointer; list-style: none; font-size: 13px; }
+.needs.compact .need-items > li { padding: 8px 10px 10px; }
+.need-items .need-item-head .status { max-width: none; white-space: normal; line-height: 1.5; padding: 1px 8px; }
+.need-item-head .mono { flex: none; font-size: 11.5px; padding: 0 6px; border-radius: 4px; background: var(--panel); }
+.need-item-text { color: var(--text); }
+
+/* 问题卡里的问卷：一行摘要，点开看对应的题 */
+.need-asks { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.need-ask { border-radius: 8px; background: var(--panel); border: 1px solid var(--line-soft); }
+.need-ask > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 7px 10px; cursor: pointer; list-style: none; font-size: 13px; border-radius: 8px; }
+.need-ask > summary:hover { background: var(--hover); }
 .need-ask > summary::-webkit-details-marker { display: none; }
-.need-ask > summary::before { content: '▸'; width: 10px; color: var(--muted); }
-.need-ask[open] > summary::before { content: '▾'; }
-.need-ask-to { color: var(--muted); }
-.need-ask-more { margin-left: auto; font-size: 12px; color: var(--accent); }
+.need-ask > summary b { font-weight: 600; }
+.need-ask-to { color: var(--muted); font-size: 12.5px; }
+.need-ask-more { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--accent); }
+.need-ask-more::after { content: '›'; display: inline-block; font-size: 14px; line-height: 1; transition: transform .15s; }
+.need-ask[open] .need-ask-more::after { transform: rotate(90deg); }
 .need-ask.st-open .ask-st:not(.ask-unmerged) { color: var(--warn); background: var(--warn-soft); }
 .need-ask.st-answered .ask-st:not(.ask-unmerged) { color: var(--ok); background: var(--ok-soft); }
-.need-ask .ask-cards { margin: 8px 0 4px; }
+.need-ask .ask-cards { margin: 2px 10px 6px; }
+.need-ask > .ding-hint { padding: 0 10px 8px; }
 .ask-card.is-flash { animation: ask-flash 1.4s ease-out; }
 @keyframes ask-flash { 0% { box-shadow: 0 0 0 2px var(--accent); } 100% { box-shadow: 0 0 0 2px transparent; } }
-.thread-about.is-link { cursor: pointer; border: 0; font-family: inherit; color: var(--accent); }
-.thread-about.is-link:hover { background: var(--accent-soft); }
-.need-thread { list-style: none; margin: 8px 0 2px 4px; padding: 0 0 0 14px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
-.need-thread > li { position: relative; display: flex; gap: 10px; font-size: 13px; line-height: 1.55; }
-.need-thread > li::before { content: ''; position: absolute; left: -20px; top: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--panel); border: 2px solid var(--muted); box-sizing: border-box; }
-.need-thread > li.is-now::before { border-color: var(--accent); background: var(--accent); }
-.thread-at { flex: none; width: 74px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 1px; }
-.thread-body { min-width: 0; word-break: break-word; }
-.thread-body b { font-weight: 600; }
-.thread-about { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; line-height: 18px; background: var(--panel); color: var(--muted); }
-.need-thread > li.is-now .thread-body { color: var(--accent); font-weight: 600; }
+
+/* 经过：左边一根细线串起圆点，时间一列，谁一列颜色区分 */
+.need-thread { position: relative; list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+.need-thread::before { content: ''; position: absolute; left: 4px; top: 10px; bottom: 10px; width: 1px; background: var(--muted); opacity: .35; }
+.need-thread > li { position: relative; display: grid; grid-template-columns: 9px 72px 1fr; column-gap: 10px; align-items: baseline; font-size: 13px; line-height: 1.55; }
+.need-thread > li::before { content: ''; grid-column: 1; align-self: start; margin-top: 6px; width: 9px; height: 9px; border-radius: 50%; box-sizing: border-box; background: var(--line-soft); border: 2px solid var(--muted); position: relative; z-index: 1; }
+.thread-at { grid-column: 2; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.thread-body { grid-column: 3; min-width: 0; word-break: break-word; }
+.thread-who { font-weight: 600; margin-right: 6px; }
+.thread-who.is-you { color: var(--accent); }
+.thread-who.is-ctl { color: var(--muted); font-weight: 500; }
+.thread-about { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 5px; font-size: 11.5px; line-height: 18px; vertical-align: 1px; background: var(--panel); color: var(--muted); }
+.thread-about.is-link { cursor: pointer; border: 0; font-family: inherit; color: var(--accent); background: var(--accent-soft); }
+.thread-about.is-link:hover { text-decoration: underline; }
+.need-thread > li.is-now::before { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.need-thread > li.is-now .thread-at, .need-thread > li.is-now .thread-what { color: var(--accent); font-weight: 600; }
+/* 首页卡片栏窄：时间放到这一行上面，正文占满宽度 */
+.needs.compact .need-thread > li { grid-template-columns: 9px 1fr; row-gap: 0; }
+.needs.compact .need-thread > li::before { grid-row: 1 / span 2; }
+.needs.compact .thread-at { grid-column: 2; line-height: 1.4; }
+.needs.compact .thread-body { grid-column: 2; }
 .needs.compact .need-item-text, .needs.compact .msg pre { font-size: 12px; }
 
 /* ---------- 窄屏 ---------- */

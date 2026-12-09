@@ -141,7 +141,7 @@ function statusTone(s) {
   if (/进行中|正在进行|开发中|测试中|已提测|开发完成/.test(s)) return 'run';
   return '';
 }
-const looseTone = (s) => (!s ? '' : /^(待|open|未)/i.test(s.trim()) ? 'warn' : isSettled(s) ? 'ok' : statusTone(s));
+const looseTone = (s) => (!s ? '' : /^(待|等|open|未)/i.test(s.trim()) ? 'warn' : isSettled(s) ? 'ok' : statusTone(s));
 const status = (text, tone = statusTone(text)) => h('span', { class: `status ${tone}`, title: text }, text || '—');
 const priPill = (p) => (p === 'P00' || p === 'P0' || p === 'P1' ? h('span', { class: `pri ${p}` }, p) : null);
 const stagePill = (stage) => h('span', { class: `stage-pill tone-${STAGE_TONE[stage] || 'other'}` }, h('span', { class: 'dot' }), stage);
@@ -1509,7 +1509,7 @@ function askInline(it, d) {
             h('span', { class: 'ask-st' }, st),
             a && a.unmerged ? h('span', { class: 'ask-st ask-unmerged', title: '回答已经记进问卷工具，总控还没把结论写进台账' }, '待总控合并') : null,
             res.map((r) => h('span', { class: `ask-res o-${r.outcome}` }, `${r.qid} ${ASK_OUT[r.outcome] || r.outcome}${r.decision ? `（${r.decision}）` : ''}`)),
-            h('span', { class: 'need-ask-more' }, mine.length ? `看${ref.qids.length ? `这个问题对应的 ${ref.qids.join('、')}` : `全部 ${mine.length} 题`}` : ''),
+            mine.length ? h('span', { class: 'need-ask-more' }, ref.qids.length ? `对应 ${ref.qids.join('、')}` : `共 ${mine.length} 题`) : null,
           ),
           mine.length ? askCards(mine) : h('div', { class: 'ding-hint' }, a ? '题目没存在本机，看不到内容。' : ''),
         );
@@ -1548,17 +1548,17 @@ function threadList(list, tail) {
         h(
           'span',
           { class: 'thread-body' },
-          e.who ? h('b', null, `${e.who} `) : null,
-          e.what,
+          e.who ? h('span', { class: `thread-who${e.who === '你' ? ' is-you' : e.who === '总控' ? ' is-ctl' : ''}` }, e.who) : null,
           e.about
             ? /问卷\s*(Q\d+)/.test(e.about)
               ? h('button', { class: 'thread-about is-link', type: 'button', title: '看问卷里这一题', onclick: (ev) => openAskCard(ev, /问卷\s*(Q\d+)/.exec(e.about)[1]) }, e.about)
               : h('span', { class: 'thread-about' }, e.about)
             : null,
+          h('span', { class: 'thread-what' }, e.what),
         ),
       ),
     ),
-    tail ? h('li', { class: 'is-now' }, h('span', { class: 'thread-at' }, '现在'), h('span', { class: 'thread-body' }, tail)) : null,
+    tail ? h('li', { class: 'is-now' }, h('span', { class: 'thread-at' }, '现在'), h('span', { class: 'thread-body' }, h('span', { class: 'thread-what' }, tail))) : null,
   );
 }
 
