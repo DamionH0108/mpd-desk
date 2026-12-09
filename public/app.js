@@ -1325,36 +1325,47 @@ function askParts(n, d, replyNote) {
           )
         : h('div', null, h('b', null, g.name), ` · ${g.memberCount} 人`, g.external ? h('span', { class: 'ding-ext', title: '外部群：群里可能有公司外的人' }, '外部群') : '');
     const hint = h('div', { class: 'ding-hint' }, pv.dryRunOnly ? '这个控制台只模拟发送（MPD_DESK_DWS_DRY_RUN），不会真发出去。' : `以你本人身份发出，撤不回。问卷 ${pv.count} 题，只能提交一次。`);
-    // 问卷内容：总控生成问卷时存在本机的题目；没存就提示，不影响发送
+    // 问卷内容：总控生成问卷时存在本机的题目。一题一块：题目醒目，选项一行一个，说明另起一行变浅，引文放在悬停提示里
     const items = pv.items || [];
     const qbox = items.length
       ? h(
           'details',
           { class: 'ask-items', open: true },
-          h('summary', null, `问卷内容（${items.length} 题，发之前核对一下）`),
+          h('summary', { class: 'ding-sec' }, `问卷内容 · ${items.length} 题`, h('span', { class: 'ding-sec-note' }, '发之前核对一下')),
           h(
-            'ol',
-            null,
+            'div',
+            { class: 'ask-cards' },
             items.map((q) =>
               h(
-                'li',
-                null,
-                h('div', { class: 'ask-q' }, q.qid ? h('span', { class: 'mono' }, `${q.qid} `) : null, q.title),
-                q.quotes.length ? h('div', { class: 'ask-quote' }, q.quotes.map((x) => `「${x}」`).join(' ')) : null,
-                h('ul', { class: 'ask-opts' }, q.options.map((o, i) => h('li', null, h('b', null, o.label), i === 0 ? h('span', { class: 'ask-rec' }, '推荐') : null, o.description ? h('span', { class: 'ask-desc' }, ` — ${o.description}`) : null))),
+                'div',
+                { class: 'ask-card', title: q.quotes.length ? `出处：${q.quotes.join('；')}` : null },
+                h('div', { class: 'ask-q' }, q.qid ? h('span', { class: 'ask-qid' }, q.qid) : null, h('span', null, q.title)),
+                h(
+                  'div',
+                  { class: 'ask-opts' },
+                  q.options.map((o, i) =>
+                    h(
+                      'div',
+                      { class: `ask-opt${i === 0 ? ' is-rec' : ''}` },
+                      h('span', { class: 'ask-dot' }),
+                      h('div', null, h('div', { class: 'ask-label' }, o.label, i === 0 ? h('span', { class: 'ask-rec' }, '推荐') : null), o.description ? h('div', { class: 'ask-desc' }, o.description) : null),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
-          h('div', { class: 'ding-hint' }, '每题还会自动加「其他」和「暂时定不了」。'),
+          h('div', { class: 'ding-hint' }, '每题另有「其他」和「暂时定不了」两个选项，问卷工具自动加。'),
         )
       : h('div', { class: 'ding-hint' }, '总控没把题目存到本机，这里看不到问卷内容；要看就让总控补上（asks 文件里的 items）。');
     box.replaceChildren(
       h('div', { class: 'ding-at' }, h('span', { class: 'ding-label' }, '发给'), select),
       personNote,
       qbox,
+      h('div', { class: 'ding-sec' }, '会发出去的两条消息'),
       h('div', { class: 'ding-label' }, '单聊（带问卷链接）'),
       h('pre', { class: 'ding-text' }, pv.text),
-      h('div', { class: 'ding-label' }, '群里补一句'),
+      h('div', { class: 'ding-label' }, '需求群里补一句'),
       groupLine,
       pv.groups.length ? noteBox : null,
       hint,
