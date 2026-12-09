@@ -1022,7 +1022,6 @@ body.is-review main { flex: 1; min-height: 0; display: flex; flex-direction: col
 .ask-opts { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .ask-opt { display: grid; grid-template-columns: 14px 1fr; gap: 8px; align-items: start; }
 .ask-dot { width: 12px; height: 12px; margin-top: 4px; border-radius: 50%; border: 1.5px solid var(--muted); opacity: 0.7; box-sizing: border-box; }
-.ask-opt.is-rec .ask-dot { opacity: 1; border-color: var(--ok); background: radial-gradient(circle, var(--ok) 0 3px, transparent 3.5px); }
 .ask-label { font-size: 13.5px; line-height: 1.55; color: var(--text); }
 .ask-rec { margin-left: 8px; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 17px; color: var(--ok); background: var(--ok-soft); vertical-align: 1px; }
 .ask-desc { margin-top: 2px; font-size: 12.5px; line-height: 1.55; color: var(--muted); }

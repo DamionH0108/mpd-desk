@@ -1344,6 +1344,7 @@ function askParts(n, d, replyNote) {
         : h('div', null, h('b', null, g.name), ` · ${g.memberCount} 人`, g.external ? h('span', { class: 'ding-ext', title: '外部群：群里可能有公司外的人' }, '外部群') : '');
     const hint = h('div', { class: 'ding-hint' }, pv.dryRunOnly ? '这个控制台只模拟发送（MPD_DESK_DWS_DRY_RUN），不会真发出去。' : `以你本人身份发出，撤不回。问卷 ${pv.count} 题，只能提交一次。`);
     // 问卷内容：总控生成问卷时存在本机的题目。一题一块：题目醒目，选项一行一个，说明另起一行变浅，引文放在悬停提示里
+    // 选项前的圆点一律空心：这里只是给你看，不替收件人选；推荐的只标「推荐」两个字
     const items = pv.items || [];
     const qbox = items.length
       ? h(
