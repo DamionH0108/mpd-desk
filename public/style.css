@@ -541,7 +541,7 @@ details.fold > .fold-body { padding: 0 0 12px 16px; }
 .need-why { margin: 0; font-size: 13px; color: var(--text-2); }
 .need-items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .need-items > li { padding: 10px 12px 12px; border-radius: 8px; background: var(--line-soft); }
-.need-item-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.need-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 2px; }
 .need-item-head .mono { font-size: 12px; color: var(--muted); }
 .need-item-text { font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 .need-item-fallback { margin-top: 4px; font-size: 12px; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
@@ -877,9 +877,6 @@ body.is-review main { flex: 1; min-height: 0; display: flex; flex-direction: col
 .need-group-head .count { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 99px; background: var(--line-soft); color: var(--text-2); }
 .need-group-head + .need { border-top: none; }
 .needs.compact .need-group-head { padding: 8px 0 0; }
-/* 台账状态已被你的答复盖过、总控还没更新：标灰划掉，后面写明 */
-.status.is-stale { color: var(--muted); background: var(--line-soft); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
-.stale-note { font-size: 12px; color: var(--ok); white-space: nowrap; }
 /* 你已答复、等总控记进来的：默认收起 */
 .need-done-group { list-style: none; margin-top: 4px; }
 .need-done-group > details > summary { display: flex; align-items: center; gap: 6px; padding: 10px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; list-style: none; }

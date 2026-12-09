@@ -1678,7 +1678,7 @@ const groupAll = (d) => state.group.byKey[d.key]?.items || [];
 const groupNew = (d) => groupAll(d).filter((it) => !it.repliedAt);
 // 你答复过（含发到群、点了快捷答复）、总控还没记进来的待办，收进「你已答复，等总控记进来」，不算数、不进角标
 const answered = (n, d) => repliesFor(n, d).length > 0;
-// 台账记录的状态由总控写，你答复（或发到群）以后、总控更新之前就过时了：按编号记下最近一次答复，显示时标灰并写明
+// 台账记录的状态由总控写，你答复（或发到群）以后、总控更新之前就过时了：按编号记下最近一次答复，显示时换成「你几点已发出」，原来写的放悬停里
 function staleRefsOf(d) {
   const out = new Map();
   for (const n of d.brief ? d.brief.needsYou : []) {
@@ -1690,7 +1690,7 @@ function staleRefsOf(d) {
 const staleNote = (r) => `你 ${shortTime(r.at)} 已${/^已发/.test(r.answer || '') ? '发出' : '答复'}，等总控更新`;
 function statusOrStale(text, tone, r) {
   if (!r) return status(text, tone);
-  return [h('span', { class: 'status is-stale', title: `台账还写着：${text}（总控还没按你的答复更新）` }, text), h('span', { class: 'stale-note' }, staleNote(r))];
+  return h('span', { class: 'status ok', title: `台账里还写着「${text}」，总控按你的答复更新后会换掉` }, staleNote(r));
 }
 const waitingNeeds = (d) => (d.brief ? d.brief.needsYou.filter((n) => !answered(n, d)) : []);
 const todoN = (d) => waitingNeeds(d).length + (groupNew(d).length ? 1 : 0);
