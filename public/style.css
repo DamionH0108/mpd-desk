@@ -595,6 +595,24 @@ details.fold > .fold-body { padding: 0 0 12px 16px; }
 .needs.compact .need-thread > li::before { grid-row: 1 / span 2; }
 .needs.compact .thread-at { grid-column: 2; line-height: 1.4; }
 .needs.compact .thread-body { grid-column: 2; }
+/* 群里冲着你来的新回复：总控还没读，点「交给总控」 */
+.group-new { margin: 0 0 10px; padding: 10px 12px 12px; border-radius: 8px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); }
+.group-new-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13px; }
+.group-new-head b { font-weight: 600; }
+.group-new-head .reply-quick { margin-left: auto; }
+.group-new-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.group-new-sub { color: var(--muted); font-size: 12px; }
+.group-new-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.group-new-list > li { padding: 8px 10px; border-radius: 6px; background: var(--panel); font-size: 13px; line-height: 1.55; min-width: 0; }
+.group-msg-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.group-msg-meta b { color: var(--text); font-size: 13px; font-weight: 600; }
+.group-msg-tag { padding: 0 6px; border-radius: 5px; font-size: 11.5px; line-height: 18px; color: var(--accent); background: var(--accent-soft); }
+.group-msg-tag.is-done { color: var(--ok); background: var(--ok-soft); }
+.group-msg-quote { margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--line); color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.group-msg-text { margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+.group-new.compact { padding: 8px 10px 10px; }
+.group-new.compact .group-new-sub { display: none; }
+.group-new.compact .group-msg-text { font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .needs.compact .need-item-text, .needs.compact .msg pre { font-size: 12px; }
 
 /* ---------- 窄屏 ---------- */

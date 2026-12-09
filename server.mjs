@@ -15,7 +15,7 @@ import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
 import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
 import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
-import { DRY_RUN_ONLY, authStatus, findGroups, findMessage, findPeople, groupBody, groupMembers, idemKey, keyNumber, matchMember, prepareGroup, preparePerson, prepareReply, textHash } from './lib/dingtalk.mjs';
+import { DRY_RUN_ONLY, authStatus, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, matchMember, plainText, prepareGroup, preparePerson, prepareReply, textHash } from './lib/dingtalk.mjs';
 import { ASK_STATUS, askLink, forgetAsks, listAsks } from './lib/asks.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
@@ -530,6 +530,85 @@ async function dingtalk(req, res, key, action) {
   }
 }
 
+// ---------- 群里冲着你来的新回复 ----------
+// 只看控制台往群里发过消息的需求（发送记录里有群 id），已上线的不看。从台账 groupReadAt（总控读到哪）之后读起，
+// 没有就从第一次发到群的时候读起；挑出别人发的、@ 你或引用你消息的。给页面的不带钉钉 id，每个需求缓存 2 分钟
+const pad2 = (x) => String(x).padStart(2, '0');
+const localStamp = (ms) => {
+  const t = new Date(ms);
+  return `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())} ${pad2(t.getHours())}:${pad2(t.getMinutes())}:${pad2(t.getSeconds())}`;
+};
+const groupCache = new Map();
+async function groupRepliesOf(key, auth) {
+  const one = loadOne(CONTROL, key, DRAFTS);
+  if (!one || one.summary.stage === '已上线') return null;
+  const sent = readSent(key).filter((r) => r.conversationId && !r.dryRun && !r.recalled);
+  if (!sent.length) return null;
+  const cid = sent[sent.length - 1].conversationId;
+  const readAt = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(String(one.ledger.groupReadAt || '')) ? String(one.ledger.groupReadAt) : '';
+  // 总控读过一次（groupReadAt 变了）就不用缓存，马上重读
+  const hit = groupCache.get(key);
+  if (hit && hit.value.readAt === readAt && Date.now() - hit.at < 120_000) return hit.value;
+  const first = sent.map((r) => Date.parse(r.at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
+  const since = readAt ? `${readAt}:00` : localStamp(first || Date.now());
+  let value;
+  try {
+    const got = await groupMessagesSince(cid, since);
+    if (!got.ok) throw new Error(got.error);
+    // 你自己：群成员里名字对上钉钉登录名的人，再加上控制台发出的那几条消息的发送人
+    const members = await groupMembers(cid);
+    const me = members.ok && auth.name ? members.members.find((m) => m.names.includes(auth.name)) : null;
+    const ownMsg = new Set(sent.map((r) => r.openMessageId).filter(Boolean));
+    const selfIds = new Set([me && me.openId].filter(Boolean));
+    const selfNames = new Set([auth.name, ...(me ? me.names : [])].filter(Boolean));
+    for (const m of got.messages) if (ownMsg.has(m.messageId)) (selfIds.add(String(m.senderId || '')), selfNames.add(String(m.sender || '')));
+    for (const m of got.messages) if (selfIds.has(String(m.senderId || ''))) ownMsg.add(m.messageId);
+    const fromMe = (m) => selfIds.has(String(m.senderId || '')) || (!m.senderId && selfNames.has(String(m.sender || '')));
+    const items = got.messages
+      .filter((m) => String(m.createTime || '').slice(0, 16) > (readAt || since.slice(0, 16)) || (!readAt && String(m.createTime || '') >= since))
+      .filter((m) => !fromMe(m))
+      .map((m) => {
+        const text = plainText(m.text);
+        const q = m.quotedMessage && typeof m.quotedMessage === 'object' ? m.quotedMessage : null;
+        const at = [...selfNames].some((n) => text.includes(`@${n}`));
+        const quoted = Boolean(q && (ownMsg.has(q.messageId) || selfNames.has(String(q.sender || ''))));
+        if (!at && !quoted) return null;
+        // 你后来在钉钉里引用它回过的，标「你已回复」，照样交给总控记
+        const back = got.messages.find((x) => fromMe(x) && x.quotedMessage && x.quotedMessage.messageId === m.messageId);
+        return {
+          who: String(m.sender || ''),
+          time: String(m.createTime || '').slice(0, 16),
+          text: text.slice(0, 300),
+          at,
+          quote: q ? { who: String(q.sender || ''), text: plainText(q.text).slice(0, 80), mine: quoted } : null,
+          repliedAt: back ? String(back.createTime || '').slice(0, 16) : '',
+        };
+      })
+      .filter(Boolean);
+    value = { readAt, group: sent[sent.length - 1].group || '', items };
+  } catch (e) {
+    value = { readAt, group: sent[sent.length - 1].group || '', items: [], error: e.message };
+  }
+  groupCache.set(key, { at: Date.now(), value });
+  return value;
+}
+async function groupReplies(res, fresh) {
+  let keys = [];
+  try {
+    keys = fs.readdirSync(SENT).map((f) => /^(.+)\.json$/.exec(f)).filter(Boolean).map((m) => m[1]).filter((k) => KEY_RE.test(k));
+  } catch {}
+  if (!keys.length) return send(res, 200, { ok: true, byKey: {} });
+  const auth = await authStatus();
+  if (!auth.ok) return send(res, 200, { ok: false, error: auth.error, byKey: {} });
+  if (fresh) groupCache.clear();
+  const byKey = {};
+  for (const key of keys) {
+    const v = await groupRepliesOf(key, auth);
+    if (v) byKey[key] = v;
+  }
+  return send(res, 200, { ok: true, byKey });
+}
+
 const server = http.createServer((req, res) => {
   // 只认本机地址访问，防止别的网站借 DNS 重绑定读本机文件
   if (!HOSTS.has(req.headers.host || '')) return send(res, 403, { error: '只能用 127.0.0.1 或 localhost 访问' });
@@ -546,6 +625,7 @@ const server = http.createServer((req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: '只支持 GET（审查标记、答复记录和发到群除外）' });
   if (url.pathname === '/api/replies') return send(res, 200, allReplies());
   if (url.pathname === '/api/sent') return send(res, 200, allSent());
+  if (url.pathname === '/api/group-replies') return void groupReplies(res, url.searchParams.get('fresh') === '1').catch((e) => send(res, 500, { error: e.message }));
   const ak = /^\/api\/asks\/([^/]+)$/.exec(url.pathname);
   if (ak) {
     const key = decodeURIComponent(ak[1]);

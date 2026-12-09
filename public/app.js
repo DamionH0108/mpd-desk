@@ -1637,6 +1637,80 @@ const NEED_KINDS = [
   ['confirm', '要你确认', '要你拍板或自己动手的'],
 ];
 const needKind = (n) => (n.ask ? 'ask' : n.message && !(n.answers || []).length ? 'send' : 'confirm');
+// ---------- 群里冲着你来的新回复 ----------
+// 控制台每 2 分钟读一次各需求群（只读，服务端缓存 2 分钟）：别人 @ 你或引用你、在台账 groupReadAt 之后的消息。
+// 控制台只提醒，不记台账；点「交给总控」把要说的话复制好、打开总控，总控读群、记进对应问题、更新 groupReadAt 后这里就清掉
+state.group = { byKey: {}, error: '' };
+const groupNew = (d) => state.group.byKey[d.key]?.items || [];
+const todoN = (d) => (d.brief ? d.brief.needsYou.length : 0) + (groupNew(d).length ? 1 : 0);
+const msgTime = (t) => String(t || '').slice(5, 16);
+
+function groupHandText(d, g) {
+  const lines = g.items.map((it) => {
+    const how = [it.at ? '@我' : '', it.quote?.mine ? '引用我的消息' : '', it.repliedAt ? `我 ${msgTime(it.repliedAt)} 已在群里回过` : ''].filter(Boolean).join('，');
+    return `- ${it.who} ${msgTime(it.time)}（${how}）：${it.text.replace(/\s+/g, ' ').slice(0, 80)}`;
+  });
+  return [
+    `需求群里有 ${g.items.length} 条冲着我来的新回复${g.readAt ? `（${msgTime(g.readAt)} 之后）` : ''}，请按 dingtalk-send.md「Replies addressed to you」读一次并处理：`,
+    ...lines,
+    '跟已有问题相关的记进那个问题的经过；要我回的加待办，写好 replyTo 和回复草稿；最后更新 groupReadAt，按规则提交推送。不要在群里回复。',
+  ].join('\n');
+}
+
+function groupBlock(d, compact) {
+  const g = state.group.byKey[d.key];
+  if (!g || !g.items.length) return null;
+  const href = claudeHref(d.threads?.control?.sessionId);
+  const btn = href
+    ? h(
+        'button',
+        {
+          type: 'button',
+          class: 'reply-quick',
+          title: '把这几条和要总控做的事复制好，打开总控；到总控按 ⌘V，再回车',
+          onclick: async (e) => {
+            e.preventDefault();
+            try {
+              await navigator.clipboard.writeText(groupHandText(d, g));
+            } catch {
+              e.currentTarget.textContent = '没复制上，再点一次';
+              return;
+            }
+            location.href = href;
+            e.currentTarget.textContent = '已复制，到总控按 ⌘V';
+          },
+        },
+        '交给总控',
+      )
+    : h('span', { class: 'group-new-sub' }, '这个需求还没有总控会话');
+  return h(
+    'div',
+    { class: `group-new${compact ? ' compact' : ''}` },
+    h('div', { class: 'group-new-head' }, h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }), h('b', null, `群里有 ${g.items.length} 条新回复`), h('span', { class: 'group-new-sub' }, g.readAt ? `${msgTime(g.readAt)} 之后的，总控还没读` : '总控还没记过读到哪，从第一次发到群算起'), btn),
+    h(
+      'ul',
+      { class: 'group-new-list' },
+      g.items.map((it, i) =>
+        h(
+          'li',
+          null,
+          h(
+            'div',
+            { class: 'group-msg-meta' },
+            h('b', null, it.who),
+            h('span', null, msgTime(it.time)),
+            it.at || it.quote?.mine ? h('span', { class: 'group-msg-tag' }, [it.at ? '@你' : '', it.quote?.mine ? '引用你' : ''].filter(Boolean).join(' · ')) : null,
+            it.repliedAt ? h('span', { class: 'group-msg-tag is-done' }, `你 ${msgTime(it.repliedAt).slice(6)} 已回`) : null,
+          ),
+          // 连着几条引用同一条消息时，只在第一条下面写引用了什么
+          it.quote && !(i && g.items[i - 1].quote?.text === it.quote.text) ? h('div', { class: 'group-msg-quote', title: it.quote.text }, `${it.quote.mine ? '你' : it.quote.who}：${it.quote.text}`) : null,
+          h('div', { class: 'group-msg-text', title: compact ? it.text : null }, it.text.replace(new RegExp(`^@\\S+\\s*`), '')),
+        ),
+      ),
+    ),
+  );
+}
+
 function needList(needs, d, cls) {
   return h(
     'ul',
@@ -1708,8 +1782,9 @@ function briefCard(d) {
     h(
       'div',
       { class: 'brief-needs' },
-      h('h3', null, '等你处理', h('span', { class: 'count' }, open.length)),
-      open.length ? needList(open, d, 'needs') : h('p', { class: 'empty' }, '没有等你的事'),
+      h('h3', null, '等你处理', h('span', { class: 'count' }, todoN(d))),
+      groupBlock(d, false),
+      open.length ? needList(open, d, 'needs') : groupNew(d).length ? null : h('p', { class: 'empty' }, '没有等你的事'),
     ),
     asksBlock(d),
     repliesBlock(d),
@@ -1788,11 +1863,12 @@ function todoCard(d, needs) {
     h(
       'a',
       { class: 'todo-head', href: `#/${encodeURIComponent(d.key)}`, title: '看这个需求的简报和完整台账' },
-      h('div', { class: 'card-top' }, h('span', { class: 'key' }, d.key), priPill(d.priority), h('span', { class: 'time' }, `${needs.length} 件`)),
+      h('div', { class: 'card-top' }, h('span', { class: 'key' }, d.key), priPill(d.priority), h('span', { class: 'time' }, `${needs.length + (groupNew(d).length ? 1 : 0)} 件`)),
       h('div', { class: 'card-title', title: d.name }, cleanName(d.name) || d.key),
-      d.brief.now ? h('div', { class: 'todo-now', title: d.brief.now }, d.brief.now) : null,
+      d.brief?.now ? h('div', { class: 'todo-now', title: d.brief.now }, d.brief.now) : null,
     ),
-    needList(needs, d, 'needs compact'),
+    groupBlock(d, true),
+    needs.length ? needList(needs, d, 'needs compact') : null,
     claudeHref(d.threads?.control?.sessionId)
       ? h('div', { class: 'todo-foot' }, liveLine(d), openClaude(d.threads.control.sessionId, '去总控', liveOf(d, d.threads.control.sessionId), '总控'))
       : null,
@@ -1803,31 +1879,31 @@ function renderInbox() {
   const loading = !state.list;
   const active = loading ? [] : state.list.filter((d) => INBOX_STAGES.includes(d.stage) && matches(d, state.filter));
   const open = (d) => (d.brief ? d.brief.needsYou : []);
-  const total = active.reduce((s, d) => s + open(d).length, 0);
-  const withNeeds = active.filter((d) => open(d).length).length;
+  const total = active.reduce((s, d) => s + todoN(d), 0);
+  const withNeeds = active.filter((d) => todoN(d)).length;
   const anyDraft = active.some((d) => d.brief && d.brief.source === '草稿');
   const chip = (d) => h('a', { class: 'mini-chip', href: `#/${encodeURIComponent(d.key)}`, title: d.name }, d.key);
 
-  const doingAll = loading ? [] : active.filter((d) => d.stage !== '已上线' && d.brief && !open(d).length).map(doingOf);
+  const doingAll = loading ? [] : active.filter((d) => d.stage !== '已上线' && d.brief && !todoN(d)).map(doingOf);
   const nBusy = doingAll.filter((k) => k === 'busy').length;
   const nDone = doingAll.filter((k) => k === 'done').length;
   const doingText = [nBusy ? `${nBusy} 个在忙` : '', nDone ? `${nDone} 个刚办完` : ''].filter(Boolean).join('，');
   const head = h('div', { class: 'page-head' }, h('div', null, h('h1', null, '等你处理'), h('p', null, loading ? '读取台账中…' : `${total ? `${total} 件事，来自 ${withNeeds} 个需求` : '现在没有等你的事'}${doingText ? `；另有 ${doingText}` : ''}`)));
-  const stages = INBOX_STAGES.filter((stage) => stage !== '已上线' || active.some((d) => d.stage === stage && open(d).length));
-  const filled = (stage) => loading || active.some((d) => d.stage === stage && (open(d).length || (stage !== '已上线' && d.brief && doingOf(d))));
+  const stages = INBOX_STAGES.filter((stage) => stage !== '已上线' || active.some((d) => d.stage === stage && todoN(d)));
+  const filled = (stage) => loading || active.some((d) => d.stage === stage && (todoN(d) || (stage !== '已上线' && d.brief && doingOf(d))));
   const board = h(
     'div',
     { class: 'board', style: boardCols(stages.map(filled)) },
     stages.map((stage) => {
       const inStage = active.filter((d) => d.stage === stage).sort(sortDemands);
-      const busy = inStage.filter((d) => open(d).length);
+      const busy = inStage.filter((d) => todoN(d));
       const released = stage === '已上线';
-      const quietAll = inStage.filter((d) => d.brief && !open(d).length);
+      const quietAll = inStage.filter((d) => d.brief && !todoN(d));
       // 没有待办的里面，在忙的、刚办完的单独成卡，其余照旧列在「不用你管」
       const doing = released ? [] : quietAll.map((d) => [d, doingOf(d)]).filter(([, k]) => k).sort((a, b) => (a[1] === b[1] ? 0 : a[1] === 'busy' ? -1 : 1));
       const quiet = quietAll.filter((d) => !doing.some(([x]) => x === d));
-      const noBrief = inStage.filter((d) => !d.brief);
-      const count = busy.reduce((s, d) => s + open(d).length, 0);
+      const noBrief = inStage.filter((d) => !d.brief && !todoN(d));
+      const count = busy.reduce((s, d) => s + todoN(d), 0);
       return h(
         'section',
         { class: `col tone-${STAGE_TONE[stage]}` },
@@ -2165,7 +2241,7 @@ async function refresh() {
 // 在 MPD 控制台客户端（desktop/）里时，通知和角标由客户端转给 macOS，不用 service worker
 const NATIVE = Boolean(window.__MPD_NATIVE__);
 if (!NATIVE && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-state.notify = { todo: true, ctlDone: true, build: true, ...store.get('notify', {}) };
+state.notify = { todo: true, ctlDone: true, build: true, group: true, ...store.get('notify', {}) };
 // 按需求设置通知：all 全部 / todo 只要新待办 / none 不接收。只存在这台电脑上
 state.mute = store.get('mute', {});
 const muteOf = (key) => state.mute[key] || 'all';
@@ -2187,7 +2263,7 @@ function takeSnapshot(list) {
 
 // Dock 角标和窗口标题：还没处理的待办数（和首页「等你处理」一致）
 function updateBadge(list) {
-  const count = list.filter((d) => INBOX_STAGES.includes(d.stage)).reduce((s, d) => s + openNeedsOf(d).length, 0);
+  const count = list.filter((d) => INBOX_STAGES.includes(d.stage)).reduce((s, d) => s + todoN(d), 0);
   try {
     if (navigator.setAppBadge) count ? navigator.setAppBadge(count) : navigator.clearAppBadge();
   } catch {}
@@ -2222,6 +2298,30 @@ function detectChanges() {
   }
   snapshot = now;
   updateBadge(state.list);
+}
+
+// 群里的新回复：读完比一下，多出来的各发一条通知（第一次读只记下来）；没开着折叠区就顺手重画，让卡片马上出现
+let groupSnap = null;
+async function loadGroupReplies(fresh) {
+  try {
+    const res = await fetch(`/api/group-replies${fresh ? '?fresh=1' : ''}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const v = await res.json();
+    state.group = { byKey: v.byKey || {}, error: v.ok === false ? v.error || '' : '' };
+  } catch {
+    return;
+  }
+  const now = new Map();
+  for (const [key, g] of Object.entries(state.group.byKey)) for (const it of g.items) now.set(`${key}|${it.time}|${it.who}|${it.text.slice(0, 40)}`, { key, it });
+  if (groupSnap && state.notify.group)
+    for (const [k, v] of now) if (!groupSnap.has(k) && muteOf(v.key) !== 'none') notify(`${v.key} 群里有人回你`, `${v.it.who}：${v.it.text.replace(/\s+/g, ' ').slice(0, 80)}`, `#/${encodeURIComponent(v.key)}`, `group-${k}`);
+  groupSnap = now;
+  if (state.list) updateBadge(state.list);
+  if (!isReview() && !app.querySelector('details[open], .reply-box:not([hidden]), .ding-box:not([hidden])')) {
+    const { key } = parseHash();
+    if (!key || key === 'board') renderList(key);
+    else if (state.detail?.key === key) renderDetail(key, activeTab());
+  }
 }
 
 // test 构建：每 30 秒读一次；从构建中（或之前没有）变成已部署、或变成失败时发通知。第一次读只记下来
@@ -2595,7 +2695,8 @@ function renderNotifyPop() {
     toggle('todo', '有新的待办时提醒'),
     toggle('ctlDone', '总控做完一轮（从在忙变空闲）时提醒'),
     toggle('build', 'test 构建成功或失败时提醒'),
-    h('p', { class: 'pop-tip' }, '控制台窗口开着（放在后台也行）才会提醒，每 20 秒看一次。'),
+    toggle('group', '需求群里有人 @ 你或引用你时提醒'),
+    h('p', { class: 'pop-tip' }, '控制台窗口开着（放在后台也行）才会提醒，每 20 秒看一次；需求群每 2 分钟看一次。'),
     ...versionPart,
     h('div', { class: 'pop-title' }, '桌面 app'),
     installed
@@ -2635,12 +2736,13 @@ document.addEventListener('keydown', (e) => {
     filterEl.focus();
   }
 });
-refreshBtn.addEventListener('click', refresh);
+refreshBtn.addEventListener('click', () => (refresh(), loadGroupReplies(true)));
 window.addEventListener('hashchange', route);
 // 每 20 秒只读一次列表：更新 Dock 角标、发通知，不重画页面；test 构建每 30 秒读一次，只换提示区
 setInterval(() => loadList().then(renderChrome), 20_000);
 setInterval(loadGate, 60_000);
 setInterval(loadBuilds, 30_000);
+setInterval(loadGroupReplies, 120_000);
 setInterval(() => {
   // 展开着的折叠区、写到一半的答复、正在核对的钉钉发送在自动刷新时会被收起，所以有这些就先不刷新
   if (!app.querySelector('details[open], .reply-box:not([hidden]), .ding-box:not([hidden])')) refresh();
@@ -2653,5 +2755,6 @@ setInterval(() => {
   await loadList();
   await route();
   loadBuilds();
+  loadGroupReplies();
   loadGate();
 })();
