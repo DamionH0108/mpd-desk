@@ -1644,7 +1644,10 @@ const needKind = (n) => (n.ask ? 'ask' : n.message && !(n.answers || []).length 
 state.group = { byKey: {}, error: '' };
 const groupAll = (d) => state.group.byKey[d.key]?.items || [];
 const groupNew = (d) => groupAll(d).filter((it) => !it.repliedAt);
-const todoN = (d) => (d.brief ? d.brief.needsYou.length : 0) + (groupNew(d).length ? 1 : 0);
+// 你答复过（含发到群、点了快捷答复）、总控还没记进来的待办，收进「你已答复，等总控记进来」，不算数、不进角标
+const answered = (n, d) => repliesFor(n, d).length > 0;
+const waitingNeeds = (d) => (d.brief ? d.brief.needsYou.filter((n) => !answered(n, d)) : []);
+const todoN = (d) => waitingNeeds(d).length + (groupNew(d).length ? 1 : 0);
 const msgTime = (t) => String(t || '').slice(5, 16);
 
 function groupHandText(d, g) {
@@ -1747,13 +1750,27 @@ function groupBlock(d, compact) {
 }
 
 function needList(needs, d, cls) {
+  const live = needs.filter((n) => !answered(n, d));
+  const done = needs.filter((n) => answered(n, d));
   return h(
     'ul',
     { class: cls },
     NEED_KINDS.map(([k, label, tip]) => {
-      const list = needs.filter((n) => needKind(n) === k);
+      const list = live.filter((n) => needKind(n) === k);
       return list.length ? [h('li', { class: `need-group-head kind-${k}`, title: tip }, label, h('span', { class: 'count' }, list.length)), list.map((n) => needRow(n, d))] : [];
     }),
+    done.length
+      ? h(
+          'li',
+          { class: 'need-done-group' },
+          h(
+            'details',
+            null,
+            h('summary', { title: '你已经答复或发出去了，等总控读到后从台账里关掉；还要补充可以点开再回' }, '你已答复，等总控记进来', h('span', { class: 'count' }, done.length)),
+            h('ul', { class: cls }, done.map((n) => needRow(n, d))),
+          ),
+        )
+      : null,
   );
 }
 
@@ -1819,7 +1836,8 @@ function briefCard(d) {
       { class: 'brief-needs' },
       h('h3', null, '等你处理', h('span', { class: 'count' }, todoN(d))),
       groupBlock(d, false),
-      open.length ? needList(open, d, 'needs') : groupNew(d).length ? null : h('p', { class: 'empty' }, '没有等你的事'),
+      todoN(d) ? null : h('p', { class: 'empty' }, '没有等你的事'),
+      open.length ? needList(open, d, 'needs') : null,
     ),
     asksBlock(d),
     repliesBlock(d),
@@ -1898,7 +1916,7 @@ function todoCard(d, needs) {
     h(
       'a',
       { class: 'todo-head', href: `#/${encodeURIComponent(d.key)}`, title: '看这个需求的简报和完整台账' },
-      h('div', { class: 'card-top' }, h('span', { class: 'key' }, d.key), priPill(d.priority), h('span', { class: 'time' }, `${needs.length + (groupNew(d).length ? 1 : 0)} 件`)),
+      h('div', { class: 'card-top' }, h('span', { class: 'key' }, d.key), priPill(d.priority), h('span', { class: 'time' }, `${todoN(d)} 件`)),
       h('div', { class: 'card-title', title: d.name }, cleanName(d.name) || d.key),
       d.brief?.now ? h('div', { class: 'todo-now', title: d.brief.now }, d.brief.now) : null,
     ),

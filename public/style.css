@@ -874,6 +874,15 @@ body.is-review main { flex: 1; min-height: 0; display: flex; flex-direction: col
 .need-group-head .count { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 99px; background: var(--line-soft); color: var(--text-2); }
 .need-group-head + .need { border-top: none; }
 .needs.compact .need-group-head { padding: 8px 0 0; }
+/* 你已答复、等总控记进来的：默认收起 */
+.need-done-group { list-style: none; margin-top: 4px; }
+.need-done-group > details > summary { display: flex; align-items: center; gap: 6px; padding: 10px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; list-style: none; }
+.need-done-group > details > summary::-webkit-details-marker { display: none; }
+.need-done-group > details > summary::before { content: '›'; display: inline-block; width: 8px; font-size: 14px; line-height: 1; transition: transform .15s; }
+.need-done-group > details[open] > summary::before { transform: rotate(90deg); }
+.need-done-group > details > summary:hover { color: var(--text); }
+.need-done-group .count { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 99px; background: var(--ok-soft); color: var(--ok); }
+.need-done-group > details > ul { margin: 6px 0 0; padding: 0; }
 .brief-asks { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
 .brief-asks[hidden] { display: none; }
 .brief-asks h3 { margin: 0 0 6px; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
