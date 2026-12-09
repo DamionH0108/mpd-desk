@@ -2009,6 +2009,62 @@ function doingCard(d, kind) {
   );
 }
 
+// 首页卡片上的问卷（从问卷工具实时读）：还没填的写等谁填；已填、还没合进规则的（待合并）给「让总控处理」。
+// 已合进规则、过期、撤回的不显示，详情页「问卷」一栏照样全列。用户 2026-12-09 问「问卷怎么消失了」后加的
+function askHandText(d, a) {
+  const tool = state.asks?.[d.key]?.tool || {};
+  return [
+    `${d.key} 的问卷 #${a.id}（${a.who}）已经填了，${tool.name || '问卷工具'} 里还显示待合并。`,
+    `请按 MPD 规则读回答（list_asks），把结论记进台账对应的问题；还没合并进规则的，${tool.mergeCommand ? `按 ${tool.mergeCommand} 合并` : '也一并合并'}。按规则提交推送。不要在群里发消息。`,
+  ].join('\n');
+}
+function todoAsks(d) {
+  const wrap = h('div', { class: 'todo-asks', hidden: true });
+  const href = claudeHref(d.threads?.control?.sessionId);
+  const row = (a) => {
+    const filled = a.status === 'answered';
+    const btn =
+      filled && href
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'reply-quick',
+              title: '把要总控做的事复制好，打开总控；到总控按 ⌘V，再回车',
+              onclick: async (e) => {
+                const b = e.currentTarget;
+                try {
+                  await navigator.clipboard.writeText(askHandText(d, a));
+                } catch {
+                  b.textContent = '没复制上，再点一次';
+                  return;
+                }
+                location.href = href;
+                b.textContent = '已复制，到总控按 ⌘V';
+              },
+            },
+            '让总控处理',
+          )
+        : null;
+    return h(
+      'div',
+      { class: `todo-ask${filled ? ' is-filled' : ''}` },
+      h('span', { class: 'todo-ask-k' }, `问卷 #${a.id}`),
+      h('span', { class: 'todo-ask-st', title: filled ? '回答已经在问卷工具里，总控还没合进规则、写进台账' : null }, filled ? `${a.who}已填，待总控合并` : `等${a.who}填`),
+      a.qids.length ? h('span', { class: 'ask-n' }, `${a.qids.length} 题`) : null,
+      btn,
+    );
+  };
+  const fill = (v) => {
+    const list = v && v.ok ? v.asks.filter((a) => a.status === 'open' || (a.status === 'answered' && a.unmerged)).sort((x, y) => y.id - x.id) : [];
+    wrap.hidden = !list.length;
+    wrap.replaceChildren(...list.map(row));
+  };
+  fill((state.asks || {})[d.key]);
+  loadAsks(d.key).then((v) => v && fill(v));
+  return wrap;
+}
+
 // 首页：和看板一样按阶段分列，每张卡片只列这个需求等你做的事（已上线不在这里）
 const INBOX_STAGES = ['开发中', '待测试', '测试中', '待上线', '已上线'];
 
@@ -2025,6 +2081,7 @@ function todoCard(d, needs) {
     ),
     groupBlock(d, true),
     needs.length ? needList(needs, d, 'needs compact') : null,
+    todoAsks(d),
     claudeHref(d.threads?.control?.sessionId)
       ? h('div', { class: 'todo-foot' }, liveLine(d), openClaude(d.threads.control.sessionId, '去总控', liveOf(d, d.threads.control.sessionId), '总控'))
       : null,
