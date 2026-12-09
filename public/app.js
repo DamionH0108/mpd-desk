@@ -908,7 +908,7 @@ const newestFirst = (list) => list.slice().sort((a, b) => (a.at < b.at ? 1 : a.a
 // 早于简报更新时间的不算：总控之后改过简报，就是处理过了（详情页「我的答复」里照样列着）
 function repliesFor(n, d) {
   const refs = refsOf(n);
-  const since = Date.parse(String(d.brief?.updatedAt || '').trim().replace(' ', 'T'));
+  const since = Number(d.brief?.updatedMs) || 0;
   return newestFirst(
     (state.replies[d.key] || []).filter((r) => (refs.length ? (r.refs || []).some((x) => refs.includes(x)) : r.do === n.do) && !(since && Date.parse(r.at) < since)),
   );
