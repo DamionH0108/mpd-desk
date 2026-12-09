@@ -553,6 +553,15 @@ details.fold > .fold-body { padding: 0 0 12px 16px; }
 .msg-src { padding: 6px 10px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--line-soft); }
 .needs.compact .need-detail { gap: 8px; }
 .needs.compact .need-items > li { padding: 6px 8px; }
+.need-thread { list-style: none; margin: 8px 0 2px 4px; padding: 0 0 0 14px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.need-thread > li { position: relative; display: flex; gap: 10px; font-size: 13px; line-height: 1.55; }
+.need-thread > li::before { content: ''; position: absolute; left: -20px; top: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--panel); border: 2px solid var(--muted); box-sizing: border-box; }
+.need-thread > li.is-now::before { border-color: var(--accent); background: var(--accent); }
+.thread-at { flex: none; width: 74px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 1px; }
+.thread-body { min-width: 0; word-break: break-word; }
+.thread-body b { font-weight: 600; }
+.thread-about { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; line-height: 18px; background: var(--panel); color: var(--muted); }
+.need-thread > li.is-now .thread-body { color: var(--accent); font-weight: 600; }
 .needs.compact .need-item-text, .needs.compact .msg pre { font-size: 12px; }
 
 /* ---------- 窄屏 ---------- */
@@ -807,6 +816,8 @@ body.is-review main { flex: 1; min-height: 0; display: flex; flex-direction: col
 .ding-hint { font-size: 12px; line-height: 1.5; color: var(--muted); }
 .ding-error { font-size: 12px; line-height: 1.5; color: var(--warn); }
 .ding-warn { font-size: 12px; line-height: 1.5; color: var(--warn); }
+.ding-quote { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border-left: 3px solid var(--line); background: var(--bg); border-radius: 0 6px 6px 0; }
+.ding-quote-text { font-size: 13px; line-height: 1.5; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
 .need-group-head { list-style: none; display: flex; align-items: center; gap: 6px; padding: 10px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .need-group-head .count { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 99px; background: var(--line-soft); color: var(--text-2); }
 .need-group-head + .need { border-top: none; }

@@ -1139,7 +1139,8 @@ function dingParts(n, d, replyNote) {
   const done = h('div', { class: 'ding-done' });
   const box = h('div', { class: 'ding-box', hidden: true });
   const num = (/(\d+)$/.exec(d.key) || [])[1] || d.key;
-  const sentLine = (r) => `${r.group ? `群「${r.group}」` : '群'}${r.to ? `，@${r.to}` : ''}，${DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`}`;
+  const sentLine = (r) =>
+    `${r.group ? `群「${r.group}」` : '群'}${r.quoted ? `，引用回复 ${r.quoted.sender} ${String(r.quoted.time).slice(11, 16)} 那条` : ''}${r.to ? `，@${r.to}` : ''}，${DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`}`;
   function fillDone() {
     const list = sentFor(n, d).filter((r) => r.kind !== 'ask');
     const last = list.find((r) => !r.dryRun) || list[0];
@@ -1181,6 +1182,16 @@ function dingParts(n, d, replyNote) {
     const atNote = h('div', { class: 'ding-hint' });
     const atRow = h('div', { class: 'ding-at' }, h('span', { class: 'ding-label' }, '@ 谁'), atSelect);
     const atName = () => (picked && atToken ? (picked.members.find((m) => m.token === atToken) || {}).name || '' : '');
+    // 回复群里某人的消息：给你看会引用哪一条；找不到就说明会作为普通消息发
+    const quoteBox = h('div', { class: 'ding-quote', hidden: true });
+    const fillQuote = () => {
+      quoteBox.hidden = !pv.replyTo || !picked;
+      if (quoteBox.hidden) return;
+      const q = picked.quote;
+      quoteBox.className = q ? 'ding-quote' : 'ding-warn';
+      if (q) quoteBox.replaceChildren(h('div', { class: 'ding-label' }, `引用回复 ${q.sender} ${q.time.slice(5, 16)} 这条`), h('div', { class: 'ding-quote-text' }, q.text || '（没有文字）'));
+      else quoteBox.replaceChildren(`没在群里找到 ${pv.replyTo.who} ${pv.replyTo.at.slice(5)} 那条消息（可能撤回了），会作为普通消息发。`);
+    };
     const fillText = () => {
       const name = atName();
       shown.textContent = `${name ? `@${name} ` : ''}${pv.text}`;
@@ -1195,6 +1206,7 @@ function dingParts(n, d, replyNote) {
       atNote.className = named && picked && !picked.at && pv.who !== '你' ? 'ding-warn' : 'ding-hint';
       atNote.textContent = !picked ? '' : picked.at ? '' : !named || named === '你' ? '待办没写收件人，要 @ 谁就选一下。' : `待办写的是「${named}」，群里对不上，选一下要 @ 谁。`;
       fillText();
+      fillQuote();
       sendBtn.disabled = !picked;
     };
     const groupLabel = (g) => [h('b', null, g.name), ` · ${g.memberCount} 人`, g.external ? h('span', { class: 'ding-ext', title: '外部群：群里可能有公司外的人' }, '外部群') : ''];
@@ -1217,6 +1229,7 @@ function dingParts(n, d, replyNote) {
       groups,
       atRow,
       atNote,
+      quoteBox,
       h('div', { class: 'ding-label' }, '正文'),
       shown,
       hint,
@@ -1228,7 +1241,7 @@ function dingParts(n, d, replyNote) {
       sendBtn.disabled = true;
       sendBtn.textContent = '正在发…';
       try {
-        const out = await dingPost(d.key, 'send', { ref: n.ref, do: n.do, group: picked.token, at: atToken || '', textHash: pv.textHash });
+        const out = await dingPost(d.key, 'send', { ref: n.ref, do: n.do, group: picked.token, at: atToken || '', quote: Boolean(picked.quote), textHash: pv.textHash });
         (state.sent[d.key] ||= []).push(out.item);
         fillDone();
         close();
@@ -1253,7 +1266,7 @@ function dingParts(n, d, replyNote) {
   return { btn, note: done, box };
 }
 
-// 「发问卷」：问卷链接单聊发给收件人，需求群里再补一句「已单聊发你问卷」（收件人在群里就 @ 他）。
+// 「发问卷」：收件人在需求群里，就在群里 @ 他发链接（一条）；不在群里才单聊发，群里补一句。
 // 收件人从需求群成员里选（默认是台账写的 to / 找谁），不在群里的按 to 在通讯录里搜出来，标「不在群里」
 function askParts(n, d, replyNote) {
   const done = h('div', { class: 'ding-done' });
@@ -1453,9 +1466,25 @@ function repliesBlock(d) {
   );
 }
 
-// 展开后：为什么要做、对应的原题和「没答复前的做法」、可以直接复制发出去的话
+// 一个问题的经过（台账记录的 thread），按时间往下排；最后一行是这条待办现在到哪了
+const threadTime = (at) => (at.length > 10 ? `${at.slice(5, 10)} ${at.slice(11, 16)}` : at.slice(5) || at);
+function threadList(list, tail) {
+  return h(
+    'ol',
+    { class: 'need-thread' },
+    list.map((e) =>
+      h('li', null, h('span', { class: 'thread-at' }, threadTime(e.at)), h('span', { class: 'thread-body' }, e.who ? h('b', null, `${e.who} `) : null, e.what, e.about ? h('span', { class: 'thread-about' }, e.about) : null)),
+    ),
+    tail ? h('li', { class: 'is-now' }, h('span', { class: 'thread-at' }, '现在'), h('span', { class: 'thread-body' }, tail)) : null,
+  );
+}
+
+// 展开后：为什么要做、对应的原题和经过、「没答复前的做法」、可以直接复制发出去的话
 function needDetail(n, d) {
   const items = (n.items || []).filter((it) => it.found && it.text);
+  const sending = n.message && !n.ask && !(n.answers || []).length;
+  const lastSent = sending ? sentFor(n, d).find((r) => r.kind !== 'ask' && !r.dryRun) : null;
+  const tail = !sending ? '' : lastSent ? `你 ${shortTime(lastSent.at)} 已发出，等总控记进来` : n.replyTo ? '待你发：下面这条回复' : '待你发：下面这条';
   if (!n.why && !items.length && !n.message && !n.image) return null;
   const copyBtn = n.message
     ? h(
@@ -1501,6 +1530,7 @@ function needDetail(n, d) {
               null,
               h('div', { class: 'need-item-head' }, h('span', { class: 'mono' }, it.id), it.status ? status(it.status, looseTone(it.status)) : null),
               h('div', { class: 'need-item-text' }, it.text),
+              (it.thread || []).length ? threadList(it.thread, it.id === n.ref ? tail : '') : null,
               it.fallback ? h('div', { class: 'need-item-fallback' }, `没答复前：${it.fallback}`) : null,
             ),
           ),
@@ -1518,7 +1548,7 @@ function briefSource(b) {
 
 // 「等你处理」分三组：要发问卷（问卷链接）、要发出去（通知类文字，发到需求群）、要你确认（选项、审、自己动手）
 const NEED_KINDS = [
-  ['ask', '要发问卷', '问卷链接单聊发给对方，需求群里补一句'],
+  ['ask', '要发问卷', '问卷链接发到需求群并 @ 对方，不在群里的才单聊'],
   ['send', '要发出去', '一点就发到需求群，发没发总控自己核对'],
   ['confirm', '要你确认', '要你拍板或自己动手的'],
 ];

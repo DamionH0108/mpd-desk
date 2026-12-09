@@ -15,7 +15,7 @@ import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
 import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
 import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
-import { DRY_RUN_ONLY, authStatus, findGroups, findPeople, groupBody, groupMembers, idemKey, keyNumber, matchMember, prepareGroup, preparePerson, sendToGroup, textHash } from './lib/dingtalk.mjs';
+import { DRY_RUN_ONLY, authStatus, findGroups, findMessage, findPeople, groupBody, groupMembers, idemKey, keyNumber, matchMember, prepareGroup, preparePerson, prepareReply, textHash } from './lib/dingtalk.mjs';
 import { ASK_STATUS, askLink, forgetAsks, listAsks } from './lib/asks.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
@@ -460,26 +460,53 @@ async function dingtalk(req, res, key, action) {
       return m.members;
     };
     const hash = textHash(n.message);
+    // 待办写了 replyTo（回复群里某人几点那条消息）：在群里找到那条，引用它回复，群里看是连着的一串
+    const rt = n.replyTo;
+    const quoteOf = async (g, members) => {
+      if (!rt) return null;
+      const m = matchMember(members, rt.who);
+      const f = await findMessage(g.cid, { at: rt.at, openIds: m ? [m.openId] : [], names: [rt.who] });
+      if (!f.ok) throw new Error(f.error);
+      return f.message;
+    };
     if (action === 'preview') {
       // 每个候选群给出成员（只给名字和短哈希），默认选台账写的人：to，没写就看「找谁」
       const groups = [];
       for (const g of found.groups) {
         const members = await membersOf(g);
         const def = matchMember(members, to || who);
-        groups.push({ token: g.token, name: g.name, memberCount: g.memberCount, external: g.external, members: members.map((m) => ({ token: m.token, name: m.name })), at: def ? def.token : '' });
+        const q = await quoteOf(g, members);
+        groups.push({
+          token: g.token,
+          name: g.name,
+          memberCount: g.memberCount,
+          external: g.external,
+          members: members.map((m) => ({ token: m.token, name: m.name })),
+          at: def ? def.token : '',
+          quote: q ? { sender: q.sender, time: q.time, text: q.text } : null,
+        });
       }
-      return send(res, 200, { text: n.message, textHash: hash, to, who, groups, dryRunOnly: DRY_RUN_ONLY });
+      return send(res, 200, { text: n.message, textHash: hash, to, who, replyTo: rt, groups, dryRunOnly: DRY_RUN_ONLY });
     }
     // 发送：正文要和预览时看到的一样，群要是按单号搜出来的那几个之一，@ 的人要还在群里（你在面板里选的为准）
     if (String(body.textHash || '') !== hash) return send(res, 409, { error: '要发的话刚被总控改过，重新点一次看新内容' });
     const group = found.groups.find((g) => g.token === String(body.group || ''));
     if (!group) return send(res, 400, { error: '选的群不在搜索结果里，重新点一次' });
+    const members = await membersOf(group);
     let at = null;
     if (body.at) {
-      at = (await membersOf(group)).find((m) => m.token === String(body.at)) || null;
+      at = members.find((m) => m.token === String(body.at)) || null;
       if (!at) return send(res, 409, { error: '要 @ 的人不在这个群里了，重新点一次' });
     }
-    const out = await sendToGroup({ group, text: n.message, atOpenId: at ? at.openId : '', idem: idemKey(key, n.ref, group.cid, groupBody(n.message, at ? at.openId : '')) });
+    // 预览时找到了要引用的消息，发的时候再找一次；找不到了（比如对方撤回了）就不发，让你重新看
+    const quote = body.quote ? await quoteOf(group, members) : null;
+    if (body.quote && !quote) return send(res, 409, { error: '要引用的那条消息在群里找不到了（可能撤回了），重新点一次' });
+    const atOpenId = at ? at.openId : '';
+    const bodyText = groupBody(n.message, atOpenId);
+    const p = quote
+      ? await prepareReply({ group, refMsgId: quote.id, text: n.message, atOpenId, idem: idemKey(key, `${n.ref}-re`, group.cid, bodyText) })
+      : await prepareGroup({ group, text: n.message, atOpenId, idem: idemKey(key, n.ref, group.cid, bodyText) });
+    const out = p.ok ? await p.send() : p;
     if (!out.ok) return send(res, 400, { error: out.error });
     const item = {
       id: crypto.randomUUID(),
@@ -489,6 +516,7 @@ async function dingtalk(req, res, key, action) {
       group: group.name,
       external: group.external,
       to: at ? at.name : '',
+      quoted: quote ? { sender: quote.sender, time: quote.time } : null,
       conversationId: group.cid,
       atOpenId: at ? at.openId : '',
       textHash: hash,
