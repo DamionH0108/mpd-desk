@@ -1050,7 +1050,8 @@ function replyParts(n, d) {
   // - 总控在台账里写了 answers（如「要」「不要」）：每个选项一个按钮，描边，顺序不代表推荐；
   // - 否则带「要发的话」的待办给「发到群」，不再给「已发」：用「发到群」发的总控读发送记录，在群里手动发的总控自己读群消息认出来，
   //   在群外发的（私聊、当面说）用「回复总控」说一声
-  const ding = n.message && !(n.answers || []).length ? dingParts(n, d, note) : null;
+  // 写了 ask（问卷编号）的给「发问卷」：链接单聊发给本人，群里补一句
+  const ding = n.ask ? askParts(n, d, note) : n.message && !(n.answers || []).length ? dingParts(n, d, note) : null;
   const quick = (n.answers || []).map((a) =>
     h(
       'button',
@@ -1135,7 +1136,7 @@ function dingParts(n, d, replyNote) {
   const num = (/(\d+)$/.exec(d.key) || [])[1] || d.key;
   const sentLine = (r) => `${r.group ? `群「${r.group}」` : '群'}${r.to ? `，@${r.to}` : ''}，${DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`}`;
   function fillDone() {
-    const list = sentFor(n, d);
+    const list = sentFor(n, d).filter((r) => r.kind !== 'ask');
     const last = list.find((r) => !r.dryRun) || list[0];
     done.hidden = !last;
     if (last) done.textContent = `${shortTime(last.at)} 已发到${sentLine(last)}`;
@@ -1229,6 +1230,119 @@ function dingParts(n, d, replyNote) {
         if (!out.item.dryRun) {
           // 记成一条答复，详情页「我的答复」里能看到总控处理没有
           saveReply(d.key, { refs: refsOf(n), field: n.refField || '', do: n.do || '', answer: `已发到钉钉${sentLine(out.item)}`, images: [] })
+            .then((item) => {
+              (state.replies[d.key] ||= []).push(item);
+              fillReplied(replyNote, repliesFor(n, d));
+            })
+            .catch(() => {});
+        }
+      } catch (e) {
+        sendBtn.disabled = false;
+        sendBtn.textContent = pv.dryRunOnly ? '模拟发送' : '确认发送';
+        hint.className = 'ding-error';
+        hint.textContent = `没发出去：${e.message}`;
+      }
+    }
+  }
+  fillDone();
+  return { btn, note: done, box };
+}
+
+// 「发问卷」：问卷链接单聊发给收件人，需求群里再补一句「已单聊发你问卷」（收件人在群里就 @ 他）。
+// 收件人从需求群成员里选（默认是台账写的 to / 找谁），不在群里的按 to 在通讯录里搜出来，标「不在群里」
+function askParts(n, d, replyNote) {
+  const done = h('div', { class: 'ding-done' });
+  const box = h('div', { class: 'ding-box', hidden: true });
+  const line = (r) => `问卷 #${r.askId} 单聊发给 ${r.to}，${DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`}${r.group ? `；群「${r.group}」${r.note === 'delivered' ? '已补一句' : r.note === 'dry-run' ? '补一句（只模拟）' : `补一句：${r.note}`}` : '；没找到需求群，群里没补'}`;
+  function fillDone() {
+    const list = sentFor(n, d).filter((r) => r.kind === 'ask');
+    const last = list.find((r) => !r.dryRun) || list[0];
+    done.hidden = !last;
+    if (last) done.textContent = `${shortTime(last.at)} ${line(last)}`;
+    btn.textContent = last && !last.dryRun ? '已发问卷' : '发问卷';
+  }
+  const btn = h(
+    'button',
+    {
+      class: 'reply-quick',
+      type: 'button',
+      title: `把问卷 #${n.ask} 的链接以你本人身份单聊发给收件人，需求群里补一句；发之前先给你看`,
+      onclick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (box.hidden) open();
+        else box.hidden = true;
+      },
+    },
+    '发问卷',
+  );
+  const close = () => (box.hidden = true);
+  async function open(groupToken) {
+    box.hidden = false;
+    box.replaceChildren(h('div', { class: 'ding-hint' }, `读问卷 #${n.ask} 和需求群…`));
+    let pv;
+    try {
+      pv = await dingPost(d.key, 'preview', { ref: n.ref, do: n.do, group: groupToken || '' });
+    } catch (e) {
+      box.replaceChildren(h('div', { class: 'ding-error' }, e.message), h('div', { class: 'reply-row' }, h('button', { class: 'reply-cancel', type: 'button', onclick: close }, '收起')));
+      return;
+    }
+    let person = pv.person;
+    const sendBtn = h('button', { class: 'reply-send', type: 'button', disabled: true, onclick: () => confirm() }, pv.dryRunOnly ? '模拟发送' : '确认发送');
+    const noteBox = h('pre', { class: 'ding-text' });
+    const personNote = h('div', { class: 'ding-hint' });
+    const groupOf = () => pv.groups.find((g) => g.token === pv.group);
+    const fill = () => {
+      const p = pv.people.find((x) => x.token === person);
+      sendBtn.disabled = !p || (pv.groups.length > 1 && !pv.group);
+      noteBox.textContent = p ? `${p.inGroup ? `@${p.name} ` : ''}${p.note}` : '（先选发给谁）';
+      const named = pv.to || pv.who;
+      personNote.className = person ? 'ding-hint' : 'ding-warn';
+      personNote.textContent = person ? '' : named && named !== '你' ? `待办写的是「${named}」，没对上，选一下发给谁。` : '选一下发给谁。';
+      personNote.hidden = !personNote.textContent;
+    };
+    const select = h(
+      'select',
+      { class: 'ding-select', onchange: (e) => ((person = e.target.value), fill()) },
+      h('option', { value: '' }, '选一个人'),
+      pv.people.map((p) => h('option', { value: p.token }, `${p.name}${p.inGroup ? '' : `（不在群里${p.position ? ` · ${p.position}` : ''}）`}`)),
+    );
+    select.value = person;
+    const g = groupOf();
+    const groupLine = !pv.groups.length
+      ? h('div', { class: 'ding-warn' }, `没找到群名带【${(/(\d+)$/.exec(d.key) || [])[1] || d.key}】的需求群：只单聊发，群里不补。`)
+      : pv.groups.length > 1 && !g
+        ? h(
+            'div',
+            { class: 'ding-people' },
+            h('div', { class: 'ding-hint' }, `需求群有 ${pv.groups.length} 个，选一个（选完重新读成员）：`),
+            pv.groups.map((x) => h('label', { class: 'ding-person' }, h('input', { type: 'radio', name: `ask-${d.key}-${n.ref}`, onchange: () => open(x.token) }), h('b', null, x.name), ` · ${x.memberCount} 人`)),
+          )
+        : h('div', null, h('b', null, g.name), ` · ${g.memberCount} 人`, g.external ? h('span', { class: 'ding-ext', title: '外部群：群里可能有公司外的人' }, '外部群') : '');
+    const hint = h('div', { class: 'ding-hint' }, pv.dryRunOnly ? '这个控制台只模拟发送（MPD_DESK_DWS_DRY_RUN），不会真发出去。' : `以你本人身份发出，撤不回。问卷 ${pv.count} 题，只能提交一次。`);
+    box.replaceChildren(
+      h('div', { class: 'ding-at' }, h('span', { class: 'ding-label' }, '发给'), select),
+      personNote,
+      h('div', { class: 'ding-label' }, '单聊（带问卷链接）'),
+      h('pre', { class: 'ding-text' }, pv.text),
+      h('div', { class: 'ding-label' }, '群里补一句'),
+      groupLine,
+      pv.groups.length ? noteBox : null,
+      hint,
+      h('div', { class: 'reply-row' }, h('button', { class: 'reply-cancel', type: 'button', onclick: close }, '取消'), sendBtn),
+    );
+    fill();
+    async function confirm() {
+      if (!person) return;
+      sendBtn.disabled = true;
+      sendBtn.textContent = '正在发…';
+      try {
+        const out = await dingPost(d.key, 'send', { ref: n.ref, do: n.do, group: pv.group, person, textHash: pv.textHash });
+        (state.sent[d.key] ||= []).push(out.item);
+        fillDone();
+        close();
+        if (!out.item.dryRun) {
+          saveReply(d.key, { refs: refsOf(n), field: n.refField || '', do: n.do || '', answer: `已发问卷：${line(out.item)}`, images: [] })
             .then((item) => {
               (state.replies[d.key] ||= []).push(item);
               fillReplied(replyNote, repliesFor(n, d));
@@ -1348,6 +1462,52 @@ function briefSource(b) {
   return h('span', { class: 'brief-src' }, `总控写于 ${b.updatedAt}`);
 }
 
+// 「等你处理」分三组：要发问卷（问卷链接）、要发出去（通知类文字，发到需求群）、要你确认（选项、审、自己动手）
+const NEED_KINDS = [
+  ['ask', '要发问卷', '问卷链接单聊发给对方，需求群里补一句'],
+  ['send', '要发出去', '一点就发到需求群，发没发总控自己核对'],
+  ['confirm', '要你确认', '要你拍板或自己动手的'],
+];
+const needKind = (n) => (n.ask ? 'ask' : n.message && !(n.answers || []).length ? 'send' : 'confirm');
+function needList(needs, d, cls) {
+  return h(
+    'ul',
+    { class: cls },
+    NEED_KINDS.map(([k, label, tip]) => {
+      const list = needs.filter((n) => needKind(n) === k);
+      return list.length ? [h('li', { class: `need-group-head kind-${k}`, title: tip }, label, h('span', { class: 'count' }, list.length)), list.map((n) => needRow(n, d))] : [];
+    }),
+  );
+}
+
+// 已发出的问卷：从问卷工具只读，只列编号、发给谁、填没填、几题；需求没登记就不显示
+const ASK_ST = { open: '还没填', answered: '已填', expired: '已过期', revoked: '已撤回' };
+function asksBlock(d) {
+  const wrap = h('div', { class: 'brief-asks', hidden: true });
+  const fill = (v) => {
+    wrap.hidden = !(v && v.ok && v.asks.length);
+    if (wrap.hidden) return;
+    const list = v.asks.slice().sort((a, b) => b.id - a.id);
+    wrap.replaceChildren(
+      h('h3', null, '问卷', h('span', { class: 'count' }, list.length)),
+      h(
+        'ul',
+        { class: 'ask-list' },
+        list.map((a) => h('li', { class: `ask-item st-${a.status}` }, h('span', { class: 'mono' }, `#${a.id}`), h('span', null, a.who), h('span', { class: 'ask-st' }, ASK_ST[a.status] || a.status), a.qids.length ? h('span', { class: 'ask-n' }, `${a.qids.length} 题`) : null)),
+      ),
+    );
+  };
+  fill((state.asks || {})[d.key]);
+  fetch(`/api/asks/${encodeURIComponent(d.key)}`)
+    .then((r) => r.json())
+    .then((v) => {
+      (state.asks ||= {})[d.key] = v;
+      fill(v);
+    })
+    .catch(() => {});
+  return wrap;
+}
+
 function briefCard(d) {
   const b = d.brief;
   if (!b) {
@@ -1365,8 +1525,9 @@ function briefCard(d) {
       'div',
       { class: 'brief-needs' },
       h('h3', null, '等你处理', h('span', { class: 'count' }, open.length)),
-      open.length ? h('ul', { class: 'needs' }, open.map((n) => needRow(n, d))) : h('p', { class: 'empty' }, '没有等你的事'),
+      open.length ? needList(open, d, 'needs') : h('p', { class: 'empty' }, '没有等你的事'),
     ),
+    asksBlock(d),
     repliesBlock(d),
   );
 }
@@ -1447,7 +1608,7 @@ function todoCard(d, needs) {
       h('div', { class: 'card-title', title: d.name }, cleanName(d.name) || d.key),
       d.brief.now ? h('div', { class: 'todo-now', title: d.brief.now }, d.brief.now) : null,
     ),
-    h('ul', { class: 'needs compact' }, needs.map((n) => needRow(n, d))),
+    needList(needs, d, 'needs compact'),
     claudeHref(d.threads?.control?.sessionId)
       ? h('div', { class: 'todo-foot' }, liveLine(d), openClaude(d.threads.control.sessionId, '去总控', liveOf(d, d.threads.control.sessionId), '总控'))
       : null,
