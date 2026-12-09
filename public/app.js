@@ -472,7 +472,8 @@ function renderRecord(o, depth = 1, opts = {}) {
     answer = h('p', { class: 'q-answer' }, `答复：${answerText(o.answer)}`);
   }
   const tone = opts.tone ? opts.tone(st, o) : looseTone(st);
-  const head = id || st || date || opts.badge ? h('div', { class: 'record-head' }, id ? h('span', { class: 'record-id' }, id) : null, st ? status(st, tone) : null, opts.badge || null, date ? h('span', { class: 'record-date' }, date) : null) : null;
+  const stale = id && st ? state.staleRefs?.get(id) : null;
+  const head = id || st || date || opts.badge ? h('div', { class: 'record-head' }, id ? h('span', { class: 'record-id' }, id) : null, st ? statusOrStale(st, tone, stale) : null, opts.badge || null, date ? h('span', { class: 'record-date' }, date) : null) : null;
   for (const k of opts.skip || []) used.add(k);
   // 测试问题按自己的编号（T13）做锚点；门卡编号另记在 data-gate，按门卡编号跳转也找得到（一条转发可能拆成几条）
   return h('article', { class: 'record', id: opts.anchor && id ? `rec-${opts.anchor}-${id}` : null, 'data-gate': opts.anchor && o.gateId && String(o.gateId) !== id ? String(o.gateId) : null }, head, title ? h('div', { class: 'record-title' }, title) : null, answer, opts.extra || null, renderObject(o, depth, used, opts.anchor));
@@ -1564,6 +1565,7 @@ function threadList(list, tail) {
 
 // 展开后：为什么要做、对应的原题和经过、「没答复前的做法」、可以直接复制发出去的话
 function needDetail(n, d) {
+  const stale = repliesFor(n, d)[0] || null;
   const items = (n.items || []).filter((it) => it.found && it.text);
   const sending = n.message && !n.ask && !(n.answers || []).length;
   const lastSent = sending ? sentFor(n, d).find((r) => r.kind !== 'ask' && !r.dryRun) : null;
@@ -1611,7 +1613,7 @@ function needDetail(n, d) {
             h(
               'li',
               null,
-              h('div', { class: 'need-item-head' }, h('span', { class: 'mono' }, it.id), it.status ? status(it.status, looseTone(it.status)) : null),
+              h('div', { class: 'need-item-head' }, h('span', { class: 'mono' }, it.id), it.status ? statusOrStale(it.status, looseTone(it.status), stale) : null),
               h('div', { class: 'need-item-text' }, it.text),
               (it.asks || []).length ? askInline(it, d) : null,
               (it.thread || []).length ? threadList(it.thread, it.id === n.ref ? tail : '') : null,
@@ -1646,6 +1648,20 @@ const groupAll = (d) => state.group.byKey[d.key]?.items || [];
 const groupNew = (d) => groupAll(d).filter((it) => !it.repliedAt);
 // 你答复过（含发到群、点了快捷答复）、总控还没记进来的待办，收进「你已答复，等总控记进来」，不算数、不进角标
 const answered = (n, d) => repliesFor(n, d).length > 0;
+// 台账记录的状态由总控写，你答复（或发到群）以后、总控更新之前就过时了：按编号记下最近一次答复，显示时标灰并写明
+function staleRefsOf(d) {
+  const out = new Map();
+  for (const n of d.brief ? d.brief.needsYou : []) {
+    const last = repliesFor(n, d)[0];
+    if (last) for (const id of refsOf(n)) if (!out.has(id)) out.set(id, last);
+  }
+  return out;
+}
+const staleNote = (r) => `你 ${shortTime(r.at)} 已${/^已发/.test(r.answer || '') ? '发出' : '答复'}，等总控更新`;
+function statusOrStale(text, tone, r) {
+  if (!r) return status(text, tone);
+  return [h('span', { class: 'status is-stale', title: `台账还写着：${text}（总控还没按你的答复更新）` }, text), h('span', { class: 'stale-note' }, staleNote(r))];
+}
 const waitingNeeds = (d) => (d.brief ? d.brief.needsYou.filter((n) => !answered(n, d)) : []);
 const todoN = (d) => waitingNeeds(d).length + (groupNew(d).length ? 1 : 0);
 const msgTime = (t) => String(t || '').slice(5, 16);
@@ -2010,6 +2026,7 @@ function renderDetail(key, tab, ref) {
     return;
   }
   const { summary: d, ledger } = state.detail.data;
+  state.staleRefs = staleRefsOf(d);
   markSeen(key, briefStamp(d)); // 点开看过：首页的「刚办完」收起
   const ctx = { summary: d, ledger };
   const sub = subtaskCount(d);
