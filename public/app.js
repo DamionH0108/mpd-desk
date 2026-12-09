@@ -1348,8 +1348,8 @@ function askParts(n, d, replyNote) {
     const qbox = items.length
       ? h(
           'details',
-          { class: 'ask-items', open: true },
-          h('summary', { class: 'ding-sec' }, `问卷内容 · ${items.length} 题`, h('span', { class: 'ding-sec-note' }, '发之前核对一下')),
+          { class: 'ask-items' },
+          h('summary', { class: 'ding-sec' }, `问卷内容 · ${items.length} 题`, h('span', { class: 'ding-sec-note' }, '点开核对题目和选项')),
           h(
             'div',
             { class: 'ask-cards' },
