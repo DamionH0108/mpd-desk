@@ -1330,8 +1330,8 @@ function askParts(n, d, replyNote) {
     const qbox = items.length
       ? h(
           'details',
-          { class: 'ask-items' },
-          h('summary', null, `看问卷内容（${items.length} 题）`),
+          { class: 'ask-items', open: true },
+          h('summary', null, `问卷内容（${items.length} 题，发之前核对一下）`),
           h(
             'ol',
             null,
