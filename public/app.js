@@ -905,6 +905,20 @@ function shortTime(t) {
   return `${p(x.getMonth() + 1)}-${p(x.getDate())} ${p(x.getHours())}:${p(x.getMinutes())}`;
 }
 const newestFirst = (list) => list.slice().sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+// 钉钉命令行给的时间（消息 createTime、台账里照抄的 replyTo.at、groupReadAt、经过的 at）是 UTC+8，不带时区
+// （用发送记录的 ISO 时间和同一条消息的 createTime 对过）。用户 2026-12-09：「以我们为准」，所以显示时一律换成控制台的时间
+const DING_RE = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2})?$/;
+function dingDate(s) {
+  const m = DING_RE.exec(String(s || '').trim());
+  if (!m) return null;
+  const t = new Date(`${m[1]}T${m[2]}${m[3] || ':00'}+08:00`);
+  return Number.isNaN(t.getTime()) ? null : t;
+}
+// 钉钉时间 → 控制台时间「MM-DD HH:MM」；只有日期的、认不出的原样返回
+const dingTime = (s) => {
+  const t = dingDate(s);
+  return t ? shortTime(t) : String(s || '');
+};
 // 这条待办的答复：编号对得上的（没编号的按待办原文对），新的在前。
 // 早于简报更新时间的不算：总控之后改过简报，就是处理过了（详情页「我的答复」里照样列着）
 function repliesFor(n, d) {
@@ -1141,7 +1155,7 @@ function dingParts(n, d, replyNote) {
   const box = h('div', { class: 'ding-box', hidden: true });
   const num = (/(\d+)$/.exec(d.key) || [])[1] || d.key;
   const sentLine = (r) =>
-    `${r.group ? `群「${r.group}」` : '群'}${r.quoted ? `，引用回复 ${r.quoted.sender} ${String(r.quoted.time).slice(11, 16)} 那条` : ''}${r.to ? `，@${r.to}` : ''}，${DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`}`;
+    `${r.group ? `群「${r.group}」` : '群'}${r.quoted ? `，引用回复 ${r.quoted.sender} ${dingTime(r.quoted.time)} 那条` : ''}${r.to ? `，@${r.to}` : ''}，${DELIVERY[r.deliveryStatus] || `送达状态：${r.deliveryStatus}`}`;
   function fillDone() {
     const list = sentFor(n, d).filter((r) => r.kind !== 'ask');
     const last = list.find((r) => !r.dryRun) || list[0];
@@ -1190,8 +1204,8 @@ function dingParts(n, d, replyNote) {
       if (quoteBox.hidden) return;
       const q = picked.quote;
       quoteBox.className = q ? 'ding-quote' : 'ding-warn';
-      if (q) quoteBox.replaceChildren(h('div', { class: 'ding-label' }, `引用回复 ${q.sender} ${q.time.slice(5, 16)} 这条`), h('div', { class: 'ding-quote-text' }, q.text || '（没有文字）'));
-      else quoteBox.replaceChildren(`没在群里找到 ${pv.replyTo.who} ${pv.replyTo.at.slice(5)} 那条消息（可能撤回了），会作为普通消息发。`);
+      if (q) quoteBox.replaceChildren(h('div', { class: 'ding-label' }, `引用回复 ${q.sender} ${dingTime(q.time)} 这条`), h('div', { class: 'ding-quote-text' }, q.text || '（没有文字）'));
+      else quoteBox.replaceChildren(`没在群里找到 ${pv.replyTo.who} ${dingTime(pv.replyTo.at)} 那条消息（可能撤回了），会作为普通消息发。`);
     };
     const fillText = () => {
       const name = atName();
@@ -1537,7 +1551,7 @@ function openAskCard(e, qid, askId) {
 }
 
 // 一个问题的经过（台账记录的 thread），按时间往下排；最后一行是这条待办现在到哪了
-const threadTime = (at) => (at.length > 10 ? `${at.slice(5, 10)} ${at.slice(11, 16)}` : at.slice(5) || at);
+const threadTime = (at) => (dingDate(at) ? dingTime(at) : String(at || '').slice(5) || at);
 // about 写「问卷 Q9」「问卷 Q6、Q9」「问卷 #33 Q9」：每题一个标签，写上题目前几个字（题目在本机 asks/，读到了才有），点一下展开那一题
 const ABOUT_ASK_RE = /问卷\s*(?:#(\d+)\s*)?((?:Q\d+[\s、，,和]*)+)/;
 function aboutChips(about, key, asks) {
@@ -1704,7 +1718,7 @@ function groupHandText(d, g) {
     return `- ${it.who} ${msgTime(it.time)}（${how}）：${it.text.replace(/\s+/g, ' ').slice(0, 80)}`;
   });
   return [
-    `需求群里有 ${live.length} 条冲着我来的新回复${g.readAt ? `（${msgTime(g.readAt)} 之后）` : ''}，请按 dingtalk-send.md「Replies addressed to you」读一次并处理：`,
+    `需求群里有 ${live.length} 条冲着我来的新回复${g.readAt ? `（${msgTime(g.readAt)} 之后）` : ''}，请按 dingtalk-send.md「Replies addressed to you」读一次并处理（下面的时间按钉钉命令行）：`,
     ...lines,
     done ? `另有 ${done} 条我已在群里引用回过，一并记进经过。` : '',
     '跟已有问题相关的记进那个问题的经过；要我回的加待办，写好 replyTo 和回复草稿；最后更新 groupReadAt，按规则提交推送。不要在群里回复。',
@@ -1770,7 +1784,7 @@ function groupBlock(d, compact) {
   return h(
     'div',
     { class: `group-new${compact ? ' compact' : ''}` },
-    h('div', { class: 'group-new-head' }, h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }), h('b', null, `群里有 ${live.length} 条新回复`), h('span', { class: 'group-new-sub' }, g.readAt ? `${msgTime(g.readAt)} 之后的，总控还没读` : '总控还没记过读到哪，从第一次发到群算起'), h('span', { class: 'group-new-btns' }, skip, btn)),
+    h('div', { class: 'group-new-head' }, h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }), h('b', null, `群里有 ${live.length} 条新回复`), h('span', { class: 'group-new-sub' }, g.readAt ? `${dingTime(g.readAt)} 之后的，总控还没读` : '总控还没记过读到哪，从第一次发到群算起'), h('span', { class: 'group-new-btns' }, skip, btn)),
     h(
       'ul',
       { class: 'group-new-list' },
@@ -1782,7 +1796,7 @@ function groupBlock(d, compact) {
             'div',
             { class: 'group-msg-meta' },
             h('b', null, it.who),
-            h('span', null, msgTime(it.time)),
+            h('span', { title: `钉钉时间 ${msgTime(it.time)}` }, dingTime(it.time)),
             it.at || it.quote?.mine ? h('span', { class: 'group-msg-tag' }, [it.at ? '@你' : '', it.quote?.mine ? '引用你' : ''].filter(Boolean).join(' · ')) : null,
           ),
           // 连着几条引用同一条消息时，只在第一条下面写引用了什么
