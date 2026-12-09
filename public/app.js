@@ -1364,30 +1364,7 @@ function askParts(n, d, replyNote) {
           'details',
           { class: 'ask-items' },
           h('summary', { class: 'ding-sec' }, `问卷内容 · ${items.length} 题`, h('span', { class: 'ding-sec-note' }, '点开核对题目和选项')),
-          h(
-            'div',
-            { class: 'ask-cards' },
-            items.map((q) =>
-              h(
-                'div',
-                { class: 'ask-card', title: q.quotes.length ? `出处：${q.quotes.join('；')}` : null },
-                h('div', { class: 'ask-q' }, q.qid ? h('span', { class: 'ask-qid' }, q.qid) : null, h('span', null, q.title)),
-                h(
-                  'div',
-                  { class: 'ask-opts' },
-                  q.options.map((o, i) =>
-                    h(
-                      'div',
-                      { class: `ask-opt${i === 0 ? ' is-rec' : ''}` },
-                      h('span', { class: 'ask-dot' }),
-                      h('div', null, h('div', { class: 'ask-label' }, o.label, i === 0 ? h('span', { class: 'ask-rec' }, '推荐') : null), o.description ? h('div', { class: 'ask-desc' }, o.description) : null),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          h('div', { class: 'ding-hint' }, '每题另有「其他」和「暂时定不了」两个选项，问卷工具自动加。'),
+          askCards(items),
         )
       : h('div', { class: 'ding-hint' }, '总控没把题目存到本机，这里看不到问卷内容；要看就让总控补上（asks 文件里的 items）。');
     box.replaceChildren(
@@ -1466,6 +1443,97 @@ function repliesBlock(d) {
   );
 }
 
+// 问卷题目：一题一块，题目醒目，选项一行一个，说明另起一行变浅，引文放在悬停提示里。
+// 选项前的圆点一律空心：这里只是给你看，不替收件人选；推荐的只标「推荐」两个字
+function askCards(items) {
+  return [
+    h(
+      'div',
+      { class: 'ask-cards' },
+      items.map((q) =>
+        h(
+          'div',
+          { class: 'ask-card', 'data-qid': q.qid || null, title: q.quotes.length ? `出处：${q.quotes.join('；')}` : null },
+          h('div', { class: 'ask-q' }, q.qid ? h('span', { class: 'ask-qid' }, q.qid) : null, h('span', null, q.title)),
+          h(
+            'div',
+            { class: 'ask-opts' },
+            q.options.map((o, i) =>
+              h(
+                'div',
+                { class: `ask-opt${i === 0 ? ' is-rec' : ''}` },
+                h('span', { class: 'ask-dot' }),
+                h('div', null, h('div', { class: 'ask-label' }, o.label, i === 0 ? h('span', { class: 'ask-rec' }, '推荐') : null), o.description ? h('div', { class: 'ask-desc' }, o.description) : null),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+    h('div', { class: 'ding-hint' }, '每题另有「其他」和「暂时定不了」两个选项，问卷工具自动加。'),
+  ];
+}
+
+// 这个需求的问卷状态（跑问卷工具的命令行，服务端缓存 60 秒）：同一时刻多处要用时只请求一次
+const asksLoading = {};
+function loadAsks(key) {
+  if (!asksLoading[key]) {
+    asksLoading[key] = fetch(`/api/asks/${encodeURIComponent(key)}`)
+      .then((r) => r.json())
+      .then((v) => ((state.asks ||= {})[key] = v))
+      .catch(() => null)
+      .finally(() => setTimeout(() => delete asksLoading[key], 3000));
+  }
+  return asksLoading[key];
+}
+
+// 问题卡里的问卷：发给谁、填没填、每题结果；点开看这个问题对应的那几题和选项
+function askInline(it, d) {
+  const wrap = h('div', { class: 'need-asks' });
+  const fill = (v) =>
+    wrap.replaceChildren(
+      ...it.asks.map((ref) => {
+        const a = v && v.ok ? v.asks.find((x) => x.id === ref.id) : null;
+        const items = a ? a.items || [] : [];
+        const mine = ref.qids.length ? items.filter((q) => ref.qids.includes(q.qid)) : items;
+        const res = a ? (a.results || []).filter((r) => !ref.qids.length || ref.qids.includes(r.qid)) : [];
+        const st = a ? ASK_ST[a.status] || a.status : v ? '问卷工具里没读到' : '读取中…';
+        return h(
+          'details',
+          { class: `need-ask st-${a ? a.status : 'unknown'}` },
+          h(
+            'summary',
+            null,
+            h('b', null, `问卷 #${ref.id}`),
+            ref.to || (a && a.who) ? h('span', { class: 'need-ask-to' }, `发给 ${ref.to || a.who}`) : null,
+            h('span', { class: 'ask-st' }, st),
+            a && a.unmerged ? h('span', { class: 'ask-st ask-unmerged', title: '回答已经记进问卷工具，总控还没把结论写进台账' }, '待总控合并') : null,
+            res.map((r) => h('span', { class: `ask-res o-${r.outcome}` }, `${r.qid} ${ASK_OUT[r.outcome] || r.outcome}${r.decision ? `（${r.decision}）` : ''}`)),
+            h('span', { class: 'need-ask-more' }, mine.length ? `看${ref.qids.length ? `这个问题对应的 ${ref.qids.join('、')}` : `全部 ${mine.length} 题`}` : ''),
+          ),
+          mine.length ? askCards(mine) : h('div', { class: 'ding-hint' }, a ? '题目没存在本机，看不到内容。' : ''),
+        );
+      }),
+    );
+  fill((state.asks || {})[d.key]);
+  loadAsks(d.key).then(fill);
+  return wrap;
+}
+
+// 经过里写着「问卷 Q9」的，点一下展开上面的问卷、跳到那一题
+function openAskCard(e, qid) {
+  e.preventDefault();
+  const box = e.currentTarget.closest('.need-items > li');
+  const det = box && [...box.querySelectorAll('.need-ask')].find((x) => x.querySelector(`.ask-card[data-qid="${qid}"]`));
+  if (!det) return;
+  det.open = true;
+  const card = det.querySelector(`.ask-card[data-qid="${qid}"]`);
+  card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  card.classList.remove('is-flash');
+  void card.offsetWidth;
+  card.classList.add('is-flash');
+}
+
 // 一个问题的经过（台账记录的 thread），按时间往下排；最后一行是这条待办现在到哪了
 const threadTime = (at) => (at.length > 10 ? `${at.slice(5, 10)} ${at.slice(11, 16)}` : at.slice(5) || at);
 function threadList(list, tail) {
@@ -1473,7 +1541,22 @@ function threadList(list, tail) {
     'ol',
     { class: 'need-thread' },
     list.map((e) =>
-      h('li', null, h('span', { class: 'thread-at' }, threadTime(e.at)), h('span', { class: 'thread-body' }, e.who ? h('b', null, `${e.who} `) : null, e.what, e.about ? h('span', { class: 'thread-about' }, e.about) : null)),
+      h(
+        'li',
+        null,
+        h('span', { class: 'thread-at' }, threadTime(e.at)),
+        h(
+          'span',
+          { class: 'thread-body' },
+          e.who ? h('b', null, `${e.who} `) : null,
+          e.what,
+          e.about
+            ? /问卷\s*(Q\d+)/.test(e.about)
+              ? h('button', { class: 'thread-about is-link', type: 'button', title: '看问卷里这一题', onclick: (ev) => openAskCard(ev, /问卷\s*(Q\d+)/.exec(e.about)[1]) }, e.about)
+              : h('span', { class: 'thread-about' }, e.about)
+            : null,
+        ),
+      ),
     ),
     tail ? h('li', { class: 'is-now' }, h('span', { class: 'thread-at' }, '现在'), h('span', { class: 'thread-body' }, tail)) : null,
   );
@@ -1530,6 +1613,7 @@ function needDetail(n, d) {
               null,
               h('div', { class: 'need-item-head' }, h('span', { class: 'mono' }, it.id), it.status ? status(it.status, looseTone(it.status)) : null),
               h('div', { class: 'need-item-text' }, it.text),
+              (it.asks || []).length ? askInline(it, d) : null,
               (it.thread || []).length ? threadList(it.thread, it.id === n.ref ? tail : '') : null,
               it.fallback ? h('div', { class: 'need-item-fallback' }, `没答复前：${it.fallback}`) : null,
             ),
@@ -1604,13 +1688,7 @@ function asksBlock(d) {
     );
   };
   fill((state.asks || {})[d.key]);
-  fetch(`/api/asks/${encodeURIComponent(d.key)}`)
-    .then((r) => r.json())
-    .then((v) => {
-      (state.asks ||= {})[d.key] = v;
-      fill(v);
-    })
-    .catch(() => {});
+  loadAsks(d.key).then((v) => v && fill(v));
   return wrap;
 }
 
