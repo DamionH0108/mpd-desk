@@ -1809,6 +1809,49 @@ function groupBlock(d, compact) {
   );
 }
 
+// 「你已答复，等总控记进来」那一栏的「让总控记进来」：总控是被动的，没人发消息它不会去读发送记录和答复记录。
+// 这段话只是指路，总控按 MPD 规则自己去读 replies/、sent/ 核对；时间按控制台
+function recordHandText(d, done) {
+  const lines = done.map((n) => {
+    const r = repliesFor(n, d)[0];
+    const ids = refsOf(n);
+    const what = String(r.answer || '').replace(/\s+/g, ' ');
+    return `- 「${n.do}」${ids.length ? `（${ids.join('、')}）` : ''}：我 ${shortTime(r.at)} ${what.length > 80 ? `${what.slice(0, 80)}…` : what}`;
+  });
+  return [
+    `控制台里 ${d.key} 有 ${done.length} 件等我的事，我已经答复或发出去了，台账还没记。请按 MPD 规则读 mpd-desk 的答复记录（replies/${d.key}.json）和发送记录（sent/${d.key}.json），一件件记进来（下面时间按控制台）：`,
+    ...lines,
+    '每件：更新对应记录的状态，在经过里记一条（跟问卷有关的写 about，对不上问卷的写「问卷外」），再从等我的事里关掉；按规则提交推送。不要在群里发消息。',
+  ].join('\n');
+}
+function recordHandBtn(d, done) {
+  const href = claudeHref(d.threads?.control?.sessionId);
+  if (!href) return null;
+  return h(
+    'button',
+    {
+      type: 'button',
+      class: 'reply-quick need-done-hand',
+      title: '把这几件和要总控做的事复制好，打开总控；到总控按 ⌘V，再回车',
+      onclick: async (e) => {
+        // 按钮在 summary 里：不让这一下顺带展开或收起
+        e.preventDefault();
+        e.stopPropagation();
+        const btn = e.currentTarget;
+        try {
+          await navigator.clipboard.writeText(recordHandText(d, done));
+        } catch {
+          btn.textContent = '没复制上，再点一次';
+          return;
+        }
+        location.href = href;
+        btn.textContent = '已复制，到总控按 ⌘V';
+      },
+    },
+    '让总控记进来',
+  );
+}
+
 function needList(needs, d, cls) {
   const live = needs.filter((n) => !answered(n, d));
   const done = needs.filter((n) => answered(n, d));
@@ -1826,7 +1869,7 @@ function needList(needs, d, cls) {
           h(
             'details',
             null,
-            h('summary', { title: '你已经答复或发出去了，等总控读到后从台账里关掉；还要补充可以点开再回' }, '你已答复，等总控记进来', h('span', { class: 'count' }, done.length)),
+            h('summary', { title: '你已经答复或发出去了，等总控读到后从台账里关掉；还要补充可以点开再回' }, h('span', { class: 'need-done-label' }, '你已答复，等总控记进来'), h('span', { class: 'count' }, done.length), recordHandBtn(d, done)),
             h('ul', { class: cls }, done.map((n) => needRow(n, d))),
           ),
         )
