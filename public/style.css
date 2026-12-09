@@ -816,7 +816,13 @@ body.is-review main { flex: 1; min-height: 0; display: flex; flex-direction: col
 .brief-asks h3 { margin: 0 0 6px; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
 .brief-asks h3 .count { font-size: 11.5px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 99px; padding: 0 7px; line-height: 18px; }
 .ask-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.ask-item { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.ask-item { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.ask-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ask-st.ask-unmerged { color: var(--accent); background: var(--accent-soft); }
+.ask-results { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 4px; }
+.ask-res { font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 5px; color: var(--text-2); background: var(--line-soft); }
+.ask-res.o-resolved { color: var(--ok); background: var(--ok-soft); }
+.ask-res.o-skipped, .ask-res.o-proposed { color: var(--warn); background: var(--warn-soft); }
 .ask-st { font-size: 11.5px; line-height: 18px; padding: 0 7px; border-radius: 5px; background: var(--line-soft); color: var(--text-2); }
 .ask-item.st-open .ask-st { color: var(--warn); background: var(--warn-soft); }
 .ask-item.st-answered .ask-st { color: var(--ok); background: var(--ok-soft); }

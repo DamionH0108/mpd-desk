@@ -1522,6 +1522,7 @@ function needList(needs, d, cls) {
 
 // 已发出的问卷：从问卷工具只读，只列编号、发给谁、填没填、几题；需求没登记就不显示
 const ASK_ST = { open: '还没填', answered: '已填', expired: '已过期', revoked: '已撤回' };
+const ASK_OUT = { resolved: '已定', skipped: '暂时定不了', ignored: '已在别处定了', proposed: '待负责人批准' };
 function asksBlock(d) {
   const wrap = h('div', { class: 'brief-asks', hidden: true });
   const fill = (v) => {
@@ -1533,7 +1534,28 @@ function asksBlock(d) {
       h(
         'ul',
         { class: 'ask-list' },
-        list.map((a) => h('li', { class: `ask-item st-${a.status}` }, h('span', { class: 'mono' }, `#${a.id}`), h('span', null, a.who), h('span', { class: 'ask-st' }, ASK_ST[a.status] || a.status), a.qids.length ? h('span', { class: 'ask-n' }, `${a.qids.length} 题`) : null)),
+        list.map((a) =>
+          h(
+            'li',
+            { class: `ask-item st-${a.status}` },
+            h(
+              'div',
+              { class: 'ask-row' },
+              h('span', { class: 'mono' }, `#${a.id}`),
+              h('span', null, a.who),
+              h('span', { class: 'ask-st' }, ASK_ST[a.status] || a.status),
+              a.unmerged ? h('span', { class: 'ask-st ask-unmerged', title: '回答已经记进问卷工具，总控还没把结论写进台账' }, '待总控合并') : null,
+              a.qids.length ? h('span', { class: 'ask-n' }, `${a.qids.length} 题`) : null,
+            ),
+            (a.results || []).length
+              ? h(
+                  'div',
+                  { class: 'ask-results' },
+                  a.results.map((r) => h('span', { class: `ask-res o-${r.outcome}` }, `${r.qid} ${ASK_OUT[r.outcome] || r.outcome}${r.decision ? `（${r.decision}）` : ''}`)),
+                )
+              : null,
+          ),
+        ),
       ),
     );
   };
