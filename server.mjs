@@ -378,6 +378,7 @@ async function askAction(res, key, action, body, n) {
       kind: 'ask',
       askId: n.ask,
       count,
+      items: link.items,
       text,
       textHash: hash,
       to,
