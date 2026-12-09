@@ -599,7 +599,8 @@ details.fold > .fold-body { padding: 0 0 12px 16px; }
 .group-new { margin: 0 0 10px; padding: 10px 12px 12px; border-radius: 8px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); }
 .group-new-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13px; }
 .group-new-head b { font-weight: 600; }
-.group-new-head .reply-quick { margin-left: auto; }
+.group-new-btns { margin-left: auto; display: inline-flex; gap: 6px; }
+.group-new-done { margin-top: 8px; font-size: 12px; color: var(--muted); }
 .group-new-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
 .group-new-sub { color: var(--muted); font-size: 12px; }
 .group-new-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }

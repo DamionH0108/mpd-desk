@@ -1640,26 +1640,61 @@ const needKind = (n) => (n.ask ? 'ask' : n.message && !(n.answers || []).length 
 // ---------- 群里冲着你来的新回复 ----------
 // 控制台每 30 秒读一次各需求群（只读，用 dws，不花 token）：别人 @ 你或引用你、在台账 groupReadAt 之后的消息。
 // 控制台只提醒，不记台账；点「交给总控」把要说的话复制好、打开总控，总控读群、记进对应问题、更新 groupReadAt 后这里就清掉
+// 你在钉钉里引用回过的不算待办，收成一行小字；「不用管」记在控制台本机（group-seen/），不改台账
 state.group = { byKey: {}, error: '' };
-const groupNew = (d) => state.group.byKey[d.key]?.items || [];
+const groupAll = (d) => state.group.byKey[d.key]?.items || [];
+const groupNew = (d) => groupAll(d).filter((it) => !it.repliedAt);
 const todoN = (d) => (d.brief ? d.brief.needsYou.length : 0) + (groupNew(d).length ? 1 : 0);
 const msgTime = (t) => String(t || '').slice(5, 16);
 
 function groupHandText(d, g) {
-  const lines = g.items.map((it) => {
+  const live = g.items.filter((it) => !it.repliedAt);
+  const done = g.items.length - live.length;
+  const lines = live.map((it) => {
     const how = [it.at ? '@我' : '', it.quote?.mine ? '引用我的消息' : '', it.repliedAt ? `我 ${msgTime(it.repliedAt)} 已在群里回过` : ''].filter(Boolean).join('，');
     return `- ${it.who} ${msgTime(it.time)}（${how}）：${it.text.replace(/\s+/g, ' ').slice(0, 80)}`;
   });
   return [
-    `需求群里有 ${g.items.length} 条冲着我来的新回复${g.readAt ? `（${msgTime(g.readAt)} 之后）` : ''}，请按 dingtalk-send.md「Replies addressed to you」读一次并处理：`,
+    `需求群里有 ${live.length} 条冲着我来的新回复${g.readAt ? `（${msgTime(g.readAt)} 之后）` : ''}，请按 dingtalk-send.md「Replies addressed to you」读一次并处理：`,
     ...lines,
+    done ? `另有 ${done} 条我已在群里引用回过，一并记进经过。` : '',
     '跟已有问题相关的记进那个问题的经过；要我回的加待办，写好 replyTo 和回复草稿；最后更新 groupReadAt，按规则提交推送。不要在群里回复。',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 function groupBlock(d, compact) {
   const g = state.group.byKey[d.key];
-  if (!g || !g.items.length) return null;
+  const live = groupNew(d);
+  if (!g || !live.length) return null;
+  const done = g.items.length - live.length;
+  // 「不用管」：记到页面上最后一条（含你回过的），之后来的照样提醒
+  const upTo = g.items.map((it) => it.time).sort().pop();
+  const skip = h(
+    'button',
+    {
+      type: 'button',
+      class: 'reply-quick choice',
+      title: '这几条不用处理：从卡上清掉，不改台账；之后群里再有人 @ 你照样提醒',
+      onclick: async (e) => {
+        e.preventDefault();
+        const b = e.currentTarget;
+        b.disabled = true;
+        try {
+          const res = await fetch(`/api/group-replies/${encodeURIComponent(d.key)}/dismiss`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ upTo }) });
+          if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+          g.items = g.items.filter((it) => it.time > upTo);
+          if (state.list) updateBadge(state.list);
+          refresh();
+        } catch (err) {
+          b.disabled = false;
+          showNotice('group-skip', 'warn', h('span', null, `没清掉：${err.message}`), 10000);
+        }
+      },
+    },
+    '不用管',
+  );
   const href = claudeHref(d.threads?.control?.sessionId);
   const btn = href
     ? h(
@@ -1686,11 +1721,11 @@ function groupBlock(d, compact) {
   return h(
     'div',
     { class: `group-new${compact ? ' compact' : ''}` },
-    h('div', { class: 'group-new-head' }, h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }), h('b', null, `群里有 ${g.items.length} 条新回复`), h('span', { class: 'group-new-sub' }, g.readAt ? `${msgTime(g.readAt)} 之后的，总控还没读` : '总控还没记过读到哪，从第一次发到群算起'), btn),
+    h('div', { class: 'group-new-head' }, h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }), h('b', null, `群里有 ${live.length} 条新回复`), h('span', { class: 'group-new-sub' }, g.readAt ? `${msgTime(g.readAt)} 之后的，总控还没读` : '总控还没记过读到哪，从第一次发到群算起'), h('span', { class: 'group-new-btns' }, skip, btn)),
     h(
       'ul',
       { class: 'group-new-list' },
-      g.items.map((it, i) =>
+      live.map((it, i) =>
         h(
           'li',
           null,
@@ -1700,14 +1735,14 @@ function groupBlock(d, compact) {
             h('b', null, it.who),
             h('span', null, msgTime(it.time)),
             it.at || it.quote?.mine ? h('span', { class: 'group-msg-tag' }, [it.at ? '@你' : '', it.quote?.mine ? '引用你' : ''].filter(Boolean).join(' · ')) : null,
-            it.repliedAt ? h('span', { class: 'group-msg-tag is-done' }, `你 ${msgTime(it.repliedAt).slice(6)} 已回`) : null,
           ),
           // 连着几条引用同一条消息时，只在第一条下面写引用了什么
-          it.quote && !(i && g.items[i - 1].quote?.text === it.quote.text) ? h('div', { class: 'group-msg-quote', title: it.quote.text }, `${it.quote.mine ? '你' : it.quote.who}：${it.quote.text}`) : null,
+          it.quote && !(i && live[i - 1].quote?.text === it.quote.text) ? h('div', { class: 'group-msg-quote', title: it.quote.text }, `${it.quote.mine ? '你' : it.quote.who}：${it.quote.text}`) : null,
           h('div', { class: 'group-msg-text', title: compact ? it.text : null }, it.text.replace(new RegExp(`^@\\S+\\s*`), '')),
         ),
       ),
     ),
+    done ? h('div', { class: 'group-new-done' }, `另有你已引用回过的 ${done} 条，不算待办`) : null,
   );
 }
 
@@ -2318,7 +2353,7 @@ async function loadGroupReplies(fresh) {
     groupBusy = false;
   }
   const now = new Map();
-  for (const [key, g] of Object.entries(state.group.byKey)) for (const it of g.items) now.set(`${key}|${it.time}|${it.who}|${it.text.slice(0, 40)}`, { key, it });
+  for (const [key, g] of Object.entries(state.group.byKey)) for (const it of g.items) if (!it.repliedAt) now.set(`${key}|${it.time}|${it.who}|${it.text.slice(0, 40)}`, { key, it });
   if (groupSnap && state.notify.group)
     for (const [k, v] of now) if (!groupSnap.has(k) && muteOf(v.key) !== 'none') notify(`${v.key} 群里有人回你`, `${v.it.who}：${v.it.text.replace(/\s+/g, ' ').slice(0, 80)}`, `#/${encodeURIComponent(v.key)}`, `group-${k}`);
   groupSnap = now;

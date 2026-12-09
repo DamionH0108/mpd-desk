@@ -26,6 +26,8 @@ const PUBLIC = path.join(here, 'public');
 // 控制台试写的简报草稿（台账里没有 brief 时才用），只在 mpd-desk 里，不写进台账
 const DRAFTS = path.join(here, 'drafts');
 const REPLIES = process.env.MPD_REPLIES_DIR || path.join(here, 'replies');
+// 群回复点了「不用管」：每个需求记到哪条为止（消息时间，到秒），只在本机，不改台账
+const GROUP_SEEN = process.env.MPD_GROUP_SEEN_DIR || path.join(here, 'group-seen');
 // 控制台发到钉钉群的记录（含钉钉的群 id 和人 id，只留本机）；总控更新简报前读它，把送达的当作已发
 const SENT = process.env.MPD_SENT_DIR || path.join(here, 'sent');
 const PORT = Number(process.env.MPD_DESK_PORT || 3210);
@@ -540,6 +542,25 @@ const localStamp = (ms) => {
   return `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())} ${pad2(t.getHours())}:${pad2(t.getMinutes())}:${pad2(t.getSeconds())}`;
 };
 const groupCache = new Map();
+const STAMP_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+function readSeen(key) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(GROUP_SEEN, `${key}.json`), 'utf8'));
+    return STAMP_RE.test(String(v.upTo || '')) ? String(v.upTo) : '';
+  } catch {
+    return '';
+  }
+}
+// 整条只有客套（收到、好的、OK、谢谢、表情……）的不算；引用的是你一句问话时照样算，那可能就是回答
+const POLITE_RE = /^(?:收到了?|好的?|好滴|好嘞|好哒|嗯+|哦+|ok(?:ay)?|谢谢|多谢|感谢|辛苦了?|了解|明白了?|知道了|thx|thanks?)*$/i;
+function isPolite(text, quote, quotedMine) {
+  const bare = String(text || '')
+    .replace(/@\S+/g, '')
+    .replace(/\[(?!图片|文件|视频|语音)[^\]]{1,6}\]/g, '')
+    .replace(/[\s\p{P}\p{S}]/gu, '');
+  if (!POLITE_RE.test(bare)) return false;
+  return !(quotedMine && /[?？]/.test(String(quote?.text || '')));
+}
 const memberCache = new Map();
 let authCache = null;
 let groupRound = null;
@@ -551,8 +572,9 @@ async function groupRepliesOf(key, auth) {
   const cid = sent[sent.length - 1].conversationId;
   const readAt = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(String(one.ledger.groupReadAt || '')) ? String(one.ledger.groupReadAt) : '';
   // 总控读过一次（groupReadAt 变了）就不用缓存，马上重读
+  const seen = readSeen(key);
   const hit = groupCache.get(key);
-  if (hit && hit.value.readAt === readAt && Date.now() - hit.at < 25_000) return hit.value;
+  if (hit && hit.value.readAt === readAt && hit.seen === seen && Date.now() - hit.at < 25_000) return hit.value;
   const first = sent.map((r) => Date.parse(r.at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
   const since = readAt ? `${readAt}:00` : localStamp(first || Date.now());
   let value;
@@ -582,15 +604,17 @@ async function groupRepliesOf(key, auth) {
         const at = [...selfNames].some((n) => text.includes(`@${n}`));
         const quoted = Boolean(q && (ownMsg.has(q.messageId) || selfNames.has(String(q.sender || ''))));
         if (!at && !quoted) return null;
+        if (seen && String(m.createTime || '') <= seen) return null;
+        if (isPolite(m.text, q, quoted)) return null;
         // 你后来在钉钉里引用它回过的，标「你已回复」，照样交给总控记
         const back = got.messages.find((x) => fromMe(x) && x.quotedMessage && x.quotedMessage.messageId === m.messageId);
         return {
           who: String(m.sender || ''),
-          time: String(m.createTime || '').slice(0, 16),
+          time: String(m.createTime || '').slice(0, 19),
           text: text.slice(0, 300),
           at,
           quote: q ? { who: String(q.sender || ''), text: plainText(q.text).slice(0, 80), mine: quoted } : null,
-          repliedAt: back ? String(back.createTime || '').slice(0, 16) : '',
+          repliedAt: back ? String(back.createTime || '').slice(0, 19) : '',
         };
       })
       .filter(Boolean);
@@ -598,9 +622,29 @@ async function groupRepliesOf(key, auth) {
   } catch (e) {
     value = { readAt, group: sent[sent.length - 1].group || '', items: [], error: e.message };
   }
-  groupCache.set(key, { at: Date.now(), value });
+  groupCache.set(key, { at: Date.now(), seen, value });
   return value;
 }
+// 「不用管」：记下这个需求到哪条为止都不用再提醒（页面传它显示的最后一条的时间，之后来的照样提醒）
+async function dismissGroup(req, res, key) {
+  if (!ORIGINS.has(req.headers.origin || '')) return send(res, 403, { error: '只接受控制台自己页面的请求' });
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: '只接受 JSON' });
+  if (!KEY_RE.test(key)) return send(res, 400, { error: '单号格式不对' });
+  try {
+    const body = JSON.parse(await readBody(req, 4 * 1024));
+    const upTo = String(body.upTo || '');
+    if (!STAMP_RE.test(upTo)) return send(res, 400, { error: '时间格式不对' });
+    const before = readSeen(key);
+    const next = before > upTo ? before : upTo;
+    fs.mkdirSync(GROUP_SEEN, { recursive: true });
+    fs.writeFileSync(path.join(GROUP_SEEN, `${key}.json`), JSON.stringify({ upTo: next, at: new Date().toISOString() }, null, 2));
+    groupCache.delete(key);
+    return send(res, 200, { ok: true, upTo: next });
+  } catch (e) {
+    return send(res, 400, { error: e.message });
+  }
+}
+
 async function groupReplies(res, fresh) {
   let keys = [];
   try {
@@ -633,9 +677,11 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && rp) return void saveReply(req, res, decodeURIComponent(rp[1]));
   const ri = /^\/api\/replies\/([^/]+)\/images$/.exec(url.pathname);
   if (req.method === 'POST' && ri) return void saveReplyImage(req, res, decodeURIComponent(ri[1]));
+  const gd = /^\/api\/group-replies\/([^/]+)\/dismiss$/.exec(url.pathname);
+  if (req.method === 'POST' && gd) return void dismissGroup(req, res, decodeURIComponent(gd[1]));
   const dt = /^\/api\/dingtalk\/([^/]+)\/(preview|send)$/.exec(url.pathname);
   if (req.method === 'POST' && dt) return void dingtalk(req, res, decodeURIComponent(dt[1]), dt[2]);
-  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: '只支持 GET（审查标记、答复记录和发到群除外）' });
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: '只支持 GET（审查标记、答复记录、发到群和群回复「不用管」除外）' });
   if (url.pathname === '/api/replies') return send(res, 200, allReplies());
   if (url.pathname === '/api/sent') return send(res, 200, allSent());
   if (url.pathname === '/api/group-replies') return void groupReplies(res, url.searchParams.get('fresh') === '1').catch((e) => send(res, 500, { error: e.message }));
