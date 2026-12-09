@@ -532,13 +532,17 @@ async function dingtalk(req, res, key, action) {
 
 // ---------- 群里冲着你来的新回复 ----------
 // 只看控制台往群里发过消息的需求（发送记录里有群 id），已上线的不看。从台账 groupReadAt（总控读到哪）之后读起，
-// 没有就从第一次发到群的时候读起；挑出别人发的、@ 你或引用你消息的。给页面的不带钉钉 id，每个需求缓存 2 分钟
+// 没有就从第一次发到群的时候读起；挑出别人发的、@ 你或引用你消息的。给页面的不带钉钉 id。
+// 页面每 30 秒问一次：消息每个需求缓存 25 秒，群成员（很少变）缓存 10 分钟，登录状态缓存 1 分钟；同一时间只读一轮，后来的等这一轮的结果
 const pad2 = (x) => String(x).padStart(2, '0');
 const localStamp = (ms) => {
   const t = new Date(ms);
   return `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())} ${pad2(t.getHours())}:${pad2(t.getMinutes())}:${pad2(t.getSeconds())}`;
 };
 const groupCache = new Map();
+const memberCache = new Map();
+let authCache = null;
+let groupRound = null;
 async function groupRepliesOf(key, auth) {
   const one = loadOne(CONTROL, key, DRAFTS);
   if (!one || one.summary.stage === '已上线') return null;
@@ -548,7 +552,7 @@ async function groupRepliesOf(key, auth) {
   const readAt = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(String(one.ledger.groupReadAt || '')) ? String(one.ledger.groupReadAt) : '';
   // 总控读过一次（groupReadAt 变了）就不用缓存，马上重读
   const hit = groupCache.get(key);
-  if (hit && hit.value.readAt === readAt && Date.now() - hit.at < 120_000) return hit.value;
+  if (hit && hit.value.readAt === readAt && Date.now() - hit.at < 25_000) return hit.value;
   const first = sent.map((r) => Date.parse(r.at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
   const since = readAt ? `${readAt}:00` : localStamp(first || Date.now());
   let value;
@@ -556,7 +560,12 @@ async function groupRepliesOf(key, auth) {
     const got = await groupMessagesSince(cid, since);
     if (!got.ok) throw new Error(got.error);
     // 你自己：群成员里名字对上钉钉登录名的人，再加上控制台发出的那几条消息的发送人
-    const members = await groupMembers(cid);
+    let mc = memberCache.get(cid);
+    if (!mc || Date.now() - mc.at > 600_000) {
+      mc = { at: Date.now(), value: await groupMembers(cid) };
+      if (mc.value.ok) memberCache.set(cid, mc);
+    }
+    const members = mc.value;
     const me = members.ok && auth.name ? members.members.find((m) => m.names.includes(auth.name)) : null;
     const ownMsg = new Set(sent.map((r) => r.openMessageId).filter(Boolean));
     const selfIds = new Set([me && me.openId].filter(Boolean));
@@ -598,15 +607,19 @@ async function groupReplies(res, fresh) {
     keys = fs.readdirSync(SENT).map((f) => /^(.+)\.json$/.exec(f)).filter(Boolean).map((m) => m[1]).filter((k) => KEY_RE.test(k));
   } catch {}
   if (!keys.length) return send(res, 200, { ok: true, byKey: {} });
-  const auth = await authStatus();
-  if (!auth.ok) return send(res, 200, { ok: false, error: auth.error, byKey: {} });
-  if (fresh) groupCache.clear();
-  const byKey = {};
-  for (const key of keys) {
-    const v = await groupRepliesOf(key, auth);
-    if (v) byKey[key] = v;
-  }
-  return send(res, 200, { ok: true, byKey });
+  if (fresh && !groupRound) (groupCache.clear(), memberCache.clear(), (authCache = null));
+  groupRound ||= (async () => {
+    if (!authCache || Date.now() - authCache.at > 60_000) authCache = { at: Date.now(), value: await authStatus() };
+    const auth = authCache.value;
+    if (!auth.ok) return { ok: false, error: auth.error, byKey: {} };
+    const byKey = {};
+    for (const key of keys) {
+      const v = await groupRepliesOf(key, auth);
+      if (v) byKey[key] = v;
+    }
+    return { ok: true, byKey };
+  })().finally(() => (groupRound = null));
+  return send(res, 200, await groupRound);
 }
 
 const server = http.createServer((req, res) => {

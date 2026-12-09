@@ -1638,7 +1638,7 @@ const NEED_KINDS = [
 ];
 const needKind = (n) => (n.ask ? 'ask' : n.message && !(n.answers || []).length ? 'send' : 'confirm');
 // ---------- 群里冲着你来的新回复 ----------
-// 控制台每 2 分钟读一次各需求群（只读，服务端缓存 2 分钟）：别人 @ 你或引用你、在台账 groupReadAt 之后的消息。
+// 控制台每 30 秒读一次各需求群（只读，用 dws，不花 token）：别人 @ 你或引用你、在台账 groupReadAt 之后的消息。
 // 控制台只提醒，不记台账；点「交给总控」把要说的话复制好、打开总控，总控读群、记进对应问题、更新 groupReadAt 后这里就清掉
 state.group = { byKey: {}, error: '' };
 const groupNew = (d) => state.group.byKey[d.key]?.items || [];
@@ -2302,7 +2302,11 @@ function detectChanges() {
 
 // 群里的新回复：读完比一下，多出来的各发一条通知（第一次读只记下来）；没开着折叠区就顺手重画，让卡片马上出现
 let groupSnap = null;
+let groupBusy = false;
 async function loadGroupReplies(fresh) {
+  // 上一次还没回来（群多、dws 慢）就跳过这一次，不叠着问
+  if (groupBusy) return;
+  groupBusy = true;
   try {
     const res = await fetch(`/api/group-replies${fresh ? '?fresh=1' : ''}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2310,6 +2314,8 @@ async function loadGroupReplies(fresh) {
     state.group = { byKey: v.byKey || {}, error: v.ok === false ? v.error || '' : '' };
   } catch {
     return;
+  } finally {
+    groupBusy = false;
   }
   const now = new Map();
   for (const [key, g] of Object.entries(state.group.byKey)) for (const it of g.items) now.set(`${key}|${it.time}|${it.who}|${it.text.slice(0, 40)}`, { key, it });
@@ -2696,7 +2702,7 @@ function renderNotifyPop() {
     toggle('ctlDone', '总控做完一轮（从在忙变空闲）时提醒'),
     toggle('build', 'test 构建成功或失败时提醒'),
     toggle('group', '需求群里有人 @ 你或引用你时提醒'),
-    h('p', { class: 'pop-tip' }, '控制台窗口开着（放在后台也行）才会提醒，每 20 秒看一次；需求群每 2 分钟看一次。'),
+    h('p', { class: 'pop-tip' }, '控制台窗口开着（放在后台也行）才会提醒，每 20 秒看一次；需求群每 30 秒看一次。'),
     ...versionPart,
     h('div', { class: 'pop-title' }, '桌面 app'),
     installed
@@ -2742,7 +2748,7 @@ window.addEventListener('hashchange', route);
 setInterval(() => loadList().then(renderChrome), 20_000);
 setInterval(loadGate, 60_000);
 setInterval(loadBuilds, 30_000);
-setInterval(loadGroupReplies, 120_000);
+setInterval(loadGroupReplies, 30_000);
 setInterval(() => {
   // 展开着的折叠区、写到一半的答复、正在核对的钉钉发送在自动刷新时会被收起，所以有这些就先不刷新
   if (!app.querySelector('details[open], .reply-box:not([hidden]), .ding-box:not([hidden])')) refresh();
