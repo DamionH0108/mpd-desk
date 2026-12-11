@@ -15,7 +15,7 @@ import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
 import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
 import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
-import { DRY_RUN_ONLY, ackMessage, authStatus, dropLeadingAt, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, matchMember, plainText, prepareGroup, preparePerson, prepareReply, reactedBy, textHash } from './lib/dingtalk.mjs';
+import { DRY_RUN_ONLY, ackMessage, authStatus, dropLeadingAt, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, listenMentions, matchMember, plainText, prepareGroup, preparePerson, prepareReply, reactedBy, textHash } from './lib/dingtalk.mjs';
 import { ASK_STATUS, askLink, forgetAsks, listAsks } from './lib/asks.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
@@ -618,7 +618,7 @@ async function groupRepliesOf(key, auth) {
   // 总控读过一次（groupReadAt 变了）就不用缓存，马上重读
   const seen = readSeen(key);
   const hit = groupCache.get(key);
-  if (hit && hit.value.readAt === readAt && hit.seen === seen && Date.now() - hit.at < 25_000) return hit.value;
+  if (hit && hit.value.readAt === readAt && hit.seen === seen && Date.now() - hit.at < groupTtl()) return hit.value;
   const first = sent.map((r) => Date.parse(r.at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
   const since = readAt ? `${readAt}:00` : dingStamp(first || Date.now());
   const ackFrom = [dingStamp(Date.now() - ACK_WINDOW_MS), first ? dingStamp(first) : ''].sort().pop();
@@ -714,25 +714,101 @@ async function dismissGroup(req, res, key) {
   }
 }
 
-async function groupReplies(res, fresh) {
-  let keys = [];
+function sentKeys() {
   try {
-    keys = fs.readdirSync(SENT).map((f) => /^(.+)\.json$/.exec(f)).filter(Boolean).map((m) => m[1]).filter((k) => KEY_RE.test(k));
-  } catch {}
-  if (!keys.length) return send(res, 200, { ok: true, byKey: {} });
+    return fs.readdirSync(SENT).map((f) => /^(.+)\.json$/.exec(f)).filter(Boolean).map((m) => m[1]).filter((k) => KEY_RE.test(k));
+  } catch {
+    return [];
+  }
+}
+async function currentAuth() {
+  if (!authCache || Date.now() - authCache.at > 60_000) authCache = { at: Date.now(), value: await authStatus() };
+  return authCache.value;
+}
+// 同一个需求的群一次只读一个：实时事件和页面轮询撞在一起时，后来的等前一个读完、直接用它的缓存
+const groupLock = new Map();
+function lockedGroup(key, fn) {
+  const p = (groupLock.get(key) || Promise.resolve()).then(fn, fn);
+  groupLock.set(key, p.catch(() => {}));
+  return p;
+}
+
+async function groupReplies(res, fresh) {
+  const keys = sentKeys();
+  if (!keys.length) return send(res, 200, { ok: true, byKey: {}, listen: listenInfo() });
   if (fresh && !groupRound) (groupCache.clear(), memberCache.clear(), (authCache = null));
   groupRound ||= (async () => {
-    if (!authCache || Date.now() - authCache.at > 60_000) authCache = { at: Date.now(), value: await authStatus() };
-    const auth = authCache.value;
+    const auth = await currentAuth();
     if (!auth.ok) return { ok: false, error: auth.error, byKey: {} };
     const byKey = {};
     for (const key of keys) {
-      const v = await groupRepliesOf(key, auth);
+      const v = await lockedGroup(key, () => groupRepliesOf(key, auth));
       if (v) byKey[key] = v;
     }
     return { ok: true, byKey };
   })().finally(() => (groupRound = null));
-  return send(res, 200, await groupRound);
+  return send(res, 200, { ...(await groupRound), listen: listenInfo() });
+}
+
+// ---------- 实时：群里有人 @ 你，钉钉推过来，马上读那个群 ----------
+// 推送连着时，群的缓存放到 2 分钟（页面每 30 秒问一次，多半直接用缓存，少调钉钉）；
+// 有人 @ 你就清掉那个群的缓存、马上读一次（点「收到」就在这一步），再告诉开着的页面立刻来取。
+// 只引用你、没 @ 你的回复推送里没有，靠 2 分钟一次的轮询发现；推送断了，回到每 30 秒读一次。
+// MPD_DESK_LISTEN=0 关掉推送，只轮询
+const listen = { state: 'off', since: '', error: '', lastAt: '' };
+const groupTtl = () => (listen.state === 'ready' ? 120_000 : 25_000);
+const listenInfo = () => ({ state: listen.state, since: listen.since, lastAt: listen.lastAt, ...(listen.error && listen.state !== 'ready' ? { error: listen.error } : {}) });
+// 打开着的页面（Server-Sent Events）：有新回复就推一句「group」，页面马上去取
+const liveClients = new Set();
+function pushLive(event, data) {
+  for (const c of liveClients) c.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+function liveStream(req, res) {
+  res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive' });
+  res.write(`event: listen\ndata: ${JSON.stringify(listenInfo())}\n\n`);
+  liveClients.add(res);
+  req.on('close', () => liveClients.delete(res));
+}
+setInterval(() => {
+  for (const c of liveClients) c.write(': ping\n\n');
+}, 25_000).unref();
+function keyOfConversation(cid) {
+  for (const key of sentKeys()) if (readSent(key).some((r) => r.conversationId === cid && !r.dryRun)) return key;
+  return '';
+}
+// 同一个群几秒内连着来几条，只读一次
+const refreshTimers = new Map();
+function onMention({ conversationId, unknown }) {
+  if (unknown) return void console.error(`[实时] 收到一条推送，但认不出是哪个群（字段：${unknown.join(', ')}）；靠轮询兜底`);
+  const key = keyOfConversation(conversationId);
+  if (!key) return; // 不是需求群（或单聊）：不管，也不记
+  listen.lastAt = new Date().toISOString();
+  clearTimeout(refreshTimers.get(key));
+  refreshTimers.set(
+    key,
+    setTimeout(async () => {
+      refreshTimers.delete(key);
+      console.log(`[实时] ${key} 群里有人 @ 你，马上读群`);
+      try {
+        const auth = await currentAuth();
+        if (!auth.ok) throw new Error(auth.error);
+        groupCache.delete(key);
+        await lockedGroup(key, () => groupRepliesOf(key, auth));
+        pushLive('group', { key });
+      } catch (e) {
+        console.error(`[实时] ${key} 读群失败：${e.message}`);
+      }
+    }, 2000),
+  );
+}
+function onListenState({ state, error }) {
+  const was = listen.state;
+  listen.state = state;
+  if (state === 'ready') (listen.since = new Date().toISOString()), (listen.error = '');
+  if (error) listen.error = error;
+  if (state === 'ready' && was !== 'ready') console.log('[实时] 已连上钉钉推送：群里有人 @ 你会马上读');
+  if (state === 'down' && was === 'ready') console.error(`[实时] 钉钉推送断了，先回到每 30 秒读一次群：${error || ''}`);
+  if (state !== was) pushLive('listen', listenInfo());
 }
 
 const server = http.createServer((req, res) => {
@@ -754,6 +830,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/replies') return send(res, 200, allReplies());
   if (url.pathname === '/api/sent') return send(res, 200, allSent());
   if (url.pathname === '/api/group-replies') return void groupReplies(res, url.searchParams.get('fresh') === '1').catch((e) => send(res, 500, { error: e.message }));
+  if (url.pathname === '/api/live') return liveStream(req, res);
   const ak = /^\/api\/asks\/([^/]+)$/.exec(url.pathname);
   if (ak) {
     const key = decodeURIComponent(ak[1]);
@@ -875,3 +952,11 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`MPD 控制台：http://127.0.0.1:${PORT}  （台账目录 ${tilde(CONTROL)}，只读；审查材料 ${tilde(NOTES_ROOT)}）`);
 });
+
+const listener = /^(0|false|no|off)$/i.test(process.env.MPD_DESK_LISTEN || '') ? null : listenMentions({ onEvent: onMention, onState: onListenState });
+// 退出时先让 dws 取消订阅再走
+for (const sig of ['SIGTERM', 'SIGINT'])
+  process.on(sig, () => {
+    if (listener) listener.stop();
+    setTimeout(() => process.exit(0), 300);
+  });

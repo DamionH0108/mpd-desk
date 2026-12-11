@@ -2520,19 +2520,22 @@ function detectChanges() {
 // 群里的新回复：读完比一下，多出来的各发一条通知（第一次读只记下来）；没开着折叠区就顺手重画，让卡片马上出现
 let groupSnap = null;
 let groupBusy = false;
+let groupAgain = false;
 async function loadGroupReplies(fresh) {
-  // 上一次还没回来（群多、dws 慢）就跳过这一次，不叠着问
-  if (groupBusy) return;
+  // 上一次还没回来（群多、dws 慢）就不叠着问；是推送叫的，等这次回来再补问一次
+  if (groupBusy) return void (groupAgain = true);
   groupBusy = true;
   try {
     const res = await fetch(`/api/group-replies${fresh ? '?fresh=1' : ''}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const v = await res.json();
     state.group = { byKey: v.byKey || {}, error: v.ok === false ? v.error || '' : '' };
+    if (v.listen) state.listen = v.listen;
   } catch {
     return;
   } finally {
     groupBusy = false;
+    if (groupAgain) (groupAgain = false), setTimeout(loadGroupReplies, 0);
   }
   const now = new Map();
   for (const [key, g] of Object.entries(state.group.byKey)) for (const it of g.items) if (!it.repliedAt) now.set(`${key}|${it.time}|${it.who}|${it.text.slice(0, 40)}`, { key, it });
@@ -2869,6 +2872,13 @@ function renderGatePop() {
   if (hadFocus) input.focus();
 }
 
+// 需求群怎么看的：钉钉推送连着就是实时，断了或关了就是每 30 秒读一次
+function listenTip() {
+  const l = state.listen;
+  if (l && l.state === 'ready') return '需求群里有人 @ 你，钉钉马上推过来，几秒内提醒、点「收到」；只引用你没 @ 你的，每 2 分钟看一次。';
+  if (l && l.state === 'off') return '需求群每 30 秒看一次（实时推送已关）。';
+  return `需求群每 30 秒看一次（钉钉实时推送${l && l.state === 'connecting' ? '正在连' : '没连上'}${l && l.error ? `：${l.error}` : ''}）。`;
+}
 function renderNotifyPop() {
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
   const toggle = (key, label) =>
@@ -2919,7 +2929,7 @@ function renderNotifyPop() {
     toggle('ctlDone', '总控做完一轮（从在忙变空闲）时提醒'),
     toggle('build', 'test 构建成功或失败时提醒'),
     toggle('group', '需求群里有人 @ 你或引用你时提醒'),
-    h('p', { class: 'pop-tip' }, '控制台窗口开着（放在后台也行）才会提醒，每 20 秒看一次；需求群每 30 秒看一次。'),
+    h('p', { class: 'pop-tip' }, `控制台窗口开着（放在后台也行）才会提醒，每 20 秒看一次。${listenTip()}`),
     ...versionPart,
     h('div', { class: 'pop-title' }, '桌面 app'),
     installed
@@ -2966,6 +2976,17 @@ setInterval(() => loadList().then(renderChrome), 20_000);
 setInterval(loadGate, 60_000);
 setInterval(loadBuilds, 30_000);
 setInterval(loadGroupReplies, 30_000);
+// 服务端连着钉钉推送：群里有人 @ 你，服务端读完群就推一句「group」，这里马上去取，不等 30 秒那一轮。
+// 断了浏览器会自己重连；推送状态变了（连上、断开）也推过来，通知设置里那句说明跟着变
+if ('EventSource' in window) {
+  const live = new EventSource('/api/live');
+  live.addEventListener('group', () => loadGroupReplies());
+  live.addEventListener('listen', (e) => {
+    try {
+      state.listen = JSON.parse(e.data);
+    } catch {}
+  });
+}
 setInterval(() => {
   // 展开着的折叠区、写到一半的答复、正在核对的钉钉发送在自动刷新时会被收起，所以有这些就先不刷新
   if (!app.querySelector('details[open], .reply-box:not([hidden]), .ding-box:not([hidden])')) refresh();
