@@ -15,7 +15,7 @@ import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
 import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
 import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
-import { DRY_RUN_ONLY, authStatus, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, matchMember, plainText, prepareGroup, preparePerson, prepareReply, textHash } from './lib/dingtalk.mjs';
+import { DRY_RUN_ONLY, authStatus, dropLeadingAt, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, matchMember, plainText, prepareGroup, preparePerson, prepareReply, textHash } from './lib/dingtalk.mjs';
 import { ASK_STATUS, askLink, forgetAsks, listAsks } from './lib/asks.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
@@ -352,7 +352,7 @@ async function askAction(res, key, action, body, n) {
   const count = (mine && mine.qids.length) || link.questions || (n.items || []).length || 1;
   const one = loadOne(CONTROL, key, DRAFTS);
   const title = String(one?.summary?.name || '').trim();
-  const head = [`【需求确认】${key}${title ? ` ${title}` : ''}`, n.message || `有 ${count} 个问题需要你确认，点开选一下：`, link.url];
+  const head = [`【需求确认】${key}${title ? ` ${title}` : ''}`, dropLeadingAt(n.message || '') || `有 ${count} 个问题需要你确认，点开选一下：`, link.url];
   const found = await findGroups(key);
   const group = found.ok && found.groups.length === 1 ? found.groups[0] : found.ok && found.groups.length ? found.groups.find((g) => g.token === String(body.group || '')) || null : null;
   const to = String(n.to || '').trim();
@@ -488,7 +488,7 @@ async function dingtalk(req, res, key, action) {
           quote: q ? { sender: q.sender, time: q.time, text: q.text } : null,
         });
       }
-      return send(res, 200, { text: n.message, textHash: hash, to, who, replyTo: rt, groups, dryRunOnly: DRY_RUN_ONLY });
+      return send(res, 200, { text: dropLeadingAt(n.message), textHash: hash, to, who, replyTo: rt, groups, dryRunOnly: DRY_RUN_ONLY });
     }
     // 发送：正文要和预览时看到的一样，群要是按单号搜出来的那几个之一，@ 的人要还在群里（你在面板里选的为准）
     if (String(body.textHash || '') !== hash) return send(res, 409, { error: '要发的话刚被总控改过，重新点一次看新内容' });
@@ -504,10 +504,11 @@ async function dingtalk(req, res, key, action) {
     const quote = body.quote ? await quoteOf(group, members) : null;
     if (body.quote && !quote) return send(res, 409, { error: '要引用的那条消息在群里找不到了（可能撤回了），重新点一次' });
     const atOpenId = at ? at.openId : '';
-    const bodyText = groupBody(n.message, atOpenId);
+    const text = dropLeadingAt(n.message);
+    const bodyText = groupBody(text, atOpenId);
     const p = quote
-      ? await prepareReply({ group, refMsgId: quote.id, text: n.message, atOpenId, idem: idemKey(key, `${n.ref}-re`, group.cid, bodyText) })
-      : await prepareGroup({ group, text: n.message, atOpenId, idem: idemKey(key, n.ref, group.cid, bodyText) });
+      ? await prepareReply({ group, refMsgId: quote.id, text, atOpenId, idem: idemKey(key, `${n.ref}-re`, group.cid, bodyText) })
+      : await prepareGroup({ group, text, atOpenId, idem: idemKey(key, n.ref, group.cid, bodyText) });
     const out = p.ok ? await p.send() : p;
     if (!out.ok) return send(res, 400, { error: out.error });
     const item = {
