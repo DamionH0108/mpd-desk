@@ -1684,7 +1684,8 @@ const NEED_KINDS = [
 ];
 const needKind = (n) => (n.ask ? 'ask' : n.message && !(n.answers || []).length ? 'send' : 'confirm');
 // ---------- 群里冲着你来的新回复 ----------
-// 控制台每 30 秒读一次各需求群（只读，用 dws，不花 token）：别人 @ 你或引用你、在台账 groupReadAt 之后的消息。
+// 控制台每 30 秒读一次各需求群（用 dws，不花 token）：别人 @ 你或引用你、在台账 groupReadAt 之后的消息。
+// @ 你的，服务端读到就先替你点「收到」（👌，见 server.mjs ackMentions），卡上标「👌 已点收到」；除此之外不往群里写
 // 控制台只提醒，不记台账；点「交给总控」把要说的话复制好、打开总控，总控读群、记进对应问题、更新 groupReadAt 后这里就清掉
 // 你在钉钉里引用回过的不算待办，收成一行小字；「不用管」记在控制台本机（group-seen/），不改台账
 state.group = { byKey: {}, error: '' };
@@ -1799,6 +1800,7 @@ function groupBlock(d, compact) {
             h('b', null, it.who),
             h('span', { title: `钉钉时间 ${msgTime(it.time)}` }, dingTime(it.time)),
             it.at || it.quote?.mine ? h('span', { class: 'group-msg-tag' }, [it.at ? '@你' : '', it.quote?.mine ? '引用你' : ''].filter(Boolean).join(' · ')) : null,
+            it.acked ? h('span', { class: 'group-msg-tag', title: '已在这条消息上点了「收到」（钉钉的 Received，👌），对方能看到你收到了；回复还要等总控起草、你发' }, '👌 已点收到') : null,
           ),
           // 连着几条引用同一条消息时，只在第一条下面写引用了什么
           it.quote && !(i && live[i - 1].quote?.text === it.quote.text) ? h('div', { class: 'group-msg-quote', title: it.quote.text }, `${it.quote.mine ? '你' : it.quote.who}：${it.quote.text}`) : null,

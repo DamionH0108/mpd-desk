@@ -15,7 +15,7 @@ import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
 import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
 import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
-import { DRY_RUN_ONLY, authStatus, dropLeadingAt, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, matchMember, plainText, prepareGroup, preparePerson, prepareReply, textHash } from './lib/dingtalk.mjs';
+import { DRY_RUN_ONLY, ackMessage, authStatus, dropLeadingAt, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, matchMember, plainText, prepareGroup, preparePerson, prepareReply, reactedBy, textHash } from './lib/dingtalk.mjs';
 import { ASK_STATUS, askLink, forgetAsks, listAsks } from './lib/asks.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
@@ -28,6 +28,8 @@ const DRAFTS = path.join(here, 'drafts');
 const REPLIES = process.env.MPD_REPLIES_DIR || path.join(here, 'replies');
 // 群回复点了「不用管」：每个需求记到哪条为止（消息时间，到秒），只在本机，不改台账
 const GROUP_SEEN = process.env.MPD_GROUP_SEEN_DIR || path.join(here, 'group-seen');
+// 控制台替你点过「收到」的消息 id：每条只点一次（你在钉钉里取消了也不再点回去），含钉钉消息 id，只在本机
+const ACKED = process.env.MPD_ACKED_DIR || path.join(here, 'acked');
 // 控制台发到钉钉群的记录（含钉钉的群 id 和人 id，只留本机）；总控更新简报前读它，把送达的当作已发
 const SENT = process.env.MPD_SENT_DIR || path.join(here, 'sent');
 const PORT = Number(process.env.MPD_DESK_PORT || 3210);
@@ -549,6 +551,44 @@ function readSeen(key) {
     return '';
   }
 }
+function readAcked(key) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(ACKED, `${key}.json`), 'utf8'));
+    return new Set(Array.isArray(v.ids) ? v.ids.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+function writeAcked(key, ids) {
+  fs.mkdirSync(ACKED, { recursive: true });
+  // 只留最近 500 条，文件不会一直长
+  fs.writeFileSync(path.join(ACKED, `${key}.json`), JSON.stringify({ ids: [...ids].slice(-500), at: new Date().toISOString() }, null, 2));
+}
+// 群里有人 @ 你（不含只有客套的、你已引用回过的、点了「不用管」的），控制台读到就先替你在那条消息上点「收到」（钉钉的 Received，表情 OK）：
+// 对方马上知道你看到了，回复由总控起草、你在控制台发。你已经点过表情的不再点；控制台点过的记在 acked/，每条只点一次。
+// 只点 24 小时内的：控制台很久没开、刚打开时，不去给一堆旧消息补点
+const ACK_WINDOW_MS = 24 * 3600_000;
+async function ackMentions(key, cid, items) {
+  const done = readAcked(key);
+  const since = dingStamp(Date.now() - ACK_WINDOW_MS);
+  let changed = false;
+  for (const it of items) {
+    if (!it.at || it.repliedAt) continue;
+    if (it.reacted || done.has(it.msgId)) {
+      it.acked = true;
+      continue;
+    }
+    if (it.time < since) continue;
+    const r = await ackMessage(cid, it.msgId);
+    if (!r.ok) {
+      console.error(`[群回复] ${key} 点「收到」失败：${r.error}`);
+      continue;
+    }
+    it.acked = true;
+    if (!r.dryRun) (done.add(it.msgId), (changed = true));
+  }
+  if (changed) writeAcked(key, done);
+}
 // 整条只有客套（收到、好的、OK、谢谢、表情……）的不算；引用的是你一句问话时照样算，那可能就是回答
 const POLITE_RE = /^(?:收到了?|好的?|好滴|好嘞|好哒|嗯+|哦+|ok(?:ay)?|谢谢|多谢|感谢|辛苦了?|了解|明白了?|知道了|thx|thanks?)*$/i;
 function isPolite(text, quote, quotedMine) {
@@ -609,6 +649,8 @@ async function groupRepliesOf(key, auth) {
         // 你后来在钉钉里引用它回过的，标「你已回复」，照样交给总控记
         const back = got.messages.find((x) => fromMe(x) && x.quotedMessage && x.quotedMessage.messageId === m.messageId);
         return {
+          msgId: String(m.messageId || ''),
+          reacted: reactedBy(m).some((n) => selfNames.has(n)),
           who: String(m.sender || ''),
           time: String(m.createTime || '').slice(0, 19),
           text: text.slice(0, 300),
@@ -618,6 +660,9 @@ async function groupRepliesOf(key, auth) {
         };
       })
       .filter(Boolean);
+    await ackMentions(key, cid, items);
+    // 给页面的不带消息 id
+    for (const it of items) (delete it.msgId, delete it.reacted);
     value = { readAt, group: sent[sent.length - 1].group || '', items };
   } catch (e) {
     // 读失败（dws 偶尔出错）：接着显示上次读到、还没过总控读到点和「不用管」的；不缓存，下一轮马上重读
