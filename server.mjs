@@ -566,8 +566,12 @@ function writeAcked(key, ids) {
 }
 // 群里有人 @ 你（不含只有客套的、你已引用回过的、点了「不用管」的），控制台读到就先替你在那条消息上点「收到」（钉钉的 Received，表情 OK）：
 // 对方马上知道你看到了，回复由总控起草、你在控制台发。你已经点过表情的不再点；控制台点过的记在 acked/，每条只点一次。
-// 只点 24 小时内的：控制台很久没开、刚打开时，不去给一堆旧消息补点
+// 只点 24 小时内的：控制台很久没开、刚打开时，不去给一堆旧消息补点。
+// 总控先读过的 @（groupReadAt 已经过了它，卡上不再提醒）也要点：总控读到的那一分钟本来就在每轮读的范围里；
+// 更早的那段，groupReadAt 变了（或控制台刚启动）时补读一次（24 小时内、不早于第一次发到群，倒序最多 200 条），只用来点「收到」。
+// 每个读到点只补读一次，不多占钉钉的调用次数（调多了钉钉会报「操作频繁」）
 const ACK_WINDOW_MS = 24 * 3600_000;
+const backfilled = new Map();
 async function ackMentions(key, cid, items) {
   const done = readAcked(key);
   const since = dingStamp(Date.now() - ACK_WINDOW_MS);
@@ -617,10 +621,22 @@ async function groupRepliesOf(key, auth) {
   if (hit && hit.value.readAt === readAt && hit.seen === seen && Date.now() - hit.at < 25_000) return hit.value;
   const first = sent.map((r) => Date.parse(r.at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
   const since = readAt ? `${readAt}:00` : dingStamp(first || Date.now());
+  const ackFrom = [dingStamp(Date.now() - ACK_WINDOW_MS), first ? dingStamp(first) : ''].sort().pop();
   let value;
   try {
     const got = await groupMessagesSince(cid, since);
     if (!got.ok) throw new Error(got.error);
+    // 补读总控读过的那段（只为点「收到」）；失败不影响这一轮，下一轮再补
+    let earlier = [];
+    if (readAt && ackFrom < since && backfilled.get(key) !== readAt) {
+      const b = await groupMessagesSince(cid, ackFrom, { end: since, order: 'desc' });
+      if (b.ok) {
+        earlier = b.messages.slice().reverse();
+        backfilled.set(key, readAt);
+      } else console.error(`[群回复] ${key} 补读总控读过的那段失败：${b.error}`);
+    }
+    const ids = new Set(got.messages.map((m) => m.messageId));
+    const msgs = [...earlier.filter((m) => !ids.has(m.messageId)), ...got.messages];
     // 你自己：群成员里名字对上钉钉登录名的人，再加上控制台发出的那几条消息的发送人
     let mc = memberCache.get(cid);
     if (!mc || Date.now() - mc.at > 600_000) {
@@ -632,11 +648,12 @@ async function groupRepliesOf(key, auth) {
     const ownMsg = new Set(sent.map((r) => r.openMessageId).filter(Boolean));
     const selfIds = new Set([me && me.openId].filter(Boolean));
     const selfNames = new Set([auth.name, ...(me ? me.names : [])].filter(Boolean));
-    for (const m of got.messages) if (ownMsg.has(m.messageId)) (selfIds.add(String(m.senderId || '')), selfNames.add(String(m.sender || '')));
-    for (const m of got.messages) if (selfIds.has(String(m.senderId || ''))) ownMsg.add(m.messageId);
+    for (const m of msgs) if (ownMsg.has(m.messageId)) (selfIds.add(String(m.senderId || '')), selfNames.add(String(m.sender || '')));
+    for (const m of msgs) if (selfIds.has(String(m.senderId || ''))) ownMsg.add(m.messageId);
     const fromMe = (m) => selfIds.has(String(m.senderId || '')) || (!m.senderId && selfNames.has(String(m.sender || '')));
-    const items = got.messages
-      .filter((m) => String(m.createTime || '').slice(0, 16) > (readAt || since.slice(0, 16)) || (!readAt && String(m.createTime || '') >= since))
+    // 卡上只提醒总控读到点之后的；之前的（含读到点那一分钟）只用来点「收到」
+    const shown = (m) => String(m.createTime || '').slice(0, 16) > (readAt || since.slice(0, 16)) || (!readAt && String(m.createTime || '') >= since);
+    const found = msgs
       .filter((m) => !fromMe(m))
       .map((m) => {
         const text = plainText(m.text);
@@ -647,8 +664,9 @@ async function groupRepliesOf(key, auth) {
         if (seen && String(m.createTime || '') <= seen) return null;
         if (isPolite(m.text, q, quoted)) return null;
         // 你后来在钉钉里引用它回过的，标「你已回复」，照样交给总控记
-        const back = got.messages.find((x) => fromMe(x) && x.quotedMessage && x.quotedMessage.messageId === m.messageId);
+        const back = msgs.find((x) => fromMe(x) && x.quotedMessage && x.quotedMessage.messageId === m.messageId);
         return {
+          shown: shown(m),
           msgId: String(m.messageId || ''),
           reacted: reactedBy(m).some((n) => selfNames.has(n)),
           who: String(m.sender || ''),
@@ -660,9 +678,10 @@ async function groupRepliesOf(key, auth) {
         };
       })
       .filter(Boolean);
-    await ackMentions(key, cid, items);
+    await ackMentions(key, cid, found);
+    const items = found.filter((it) => it.shown);
     // 给页面的不带消息 id
-    for (const it of items) (delete it.msgId, delete it.reacted);
+    for (const it of items) (delete it.msgId, delete it.reacted, delete it.shown);
     value = { readAt, group: sent[sent.length - 1].group || '', items };
   } catch (e) {
     // 读失败（dws 偶尔出错）：接着显示上次读到、还没过总控读到点和「不用管」的；不缓存，下一轮马上重读
