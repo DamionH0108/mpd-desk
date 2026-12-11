@@ -625,6 +625,24 @@ a.need-item-id:hover { color: var(--accent); }
 .group-new.compact .group-new-stale { display: inline; }
 .group-new.compact .group-msg-text { font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .needs.compact .need-item-text, .needs.compact .msg pre { font-size: 12px; }
+/* 需求群里的人单聊你：和群回复一个样式，多一行「判断为哪个需求、依据」 */
+.direct-basis { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.group-new.compact .direct-basis { flex-wrap: nowrap; }
+.group-new.compact .direct-why { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.direct-move { flex: none; }
+.direct-move > summary { cursor: pointer; color: var(--accent); list-style: none; }
+.direct-move > summary::-webkit-details-marker { display: none; }
+.direct-move[open] > .direct-pick { margin-top: 4px; }
+.direct-basis:has(.direct-move[open]) { flex-wrap: wrap; }
+.direct-move[open] { flex-basis: 100%; }
+.direct-pick { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.direct-pick .reply-quick { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.direct-handed { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.direct-handed .reply-quick { font-size: 11.5px; padding: 1px 8px; }
+.direct-unsure { margin: 0 0 16px; }
+.direct-unsure > h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 15px; }
+.direct-unsure > h2 .count { font-size: 11.5px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 99px; padding: 0 7px; line-height: 18px; }
+.direct-unsure-tip { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
 
 /* ---------- 窄屏 ---------- */
 @media (max-width: 1080px) {

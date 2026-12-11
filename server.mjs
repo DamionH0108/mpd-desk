@@ -15,7 +15,8 @@ import { liveSessions, matchLive, normTitle } from './lib/agents.mjs';
 import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
 import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
-import { DRY_RUN_ONLY, ackMessage, authStatus, dropLeadingAt, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, listenMentions, matchMember, plainText, prepareGroup, preparePerson, prepareReply, reactedBy, textHash } from './lib/dingtalk.mjs';
+import { DRY_RUN_ONLY, ackMessage, authStatus, dropLeadingAt, findDirectMessage, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, listenIm, matchMember, memberToken, plainText, prepareDirectReply, prepareGroup, preparePerson, prepareReply, reactedBy, textHash } from './lib/dingtalk.mjs';
+import { chatToken, createInbox, judgeDemand, pendingOf } from './lib/direct.mjs';
 import { ASK_STATUS, askLink, forgetAsks, listAsks } from './lib/asks.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
@@ -32,6 +33,8 @@ const GROUP_SEEN = process.env.MPD_GROUP_SEEN_DIR || path.join(here, 'group-seen
 const ACKED = process.env.MPD_ACKED_DIR || path.join(here, 'acked');
 // 控制台发到钉钉群的记录（含钉钉的群 id 和人 id，只留本机）；总控更新简报前读它，把送达的当作已发
 const SENT = process.env.MPD_SENT_DIR || path.join(here, 'sent');
+// 需求群里的人单聊你的消息（含钉钉的会话 id、人 id、消息 id 和原文，只留本机）；别人的单聊读完就丢，不进这里
+const DIRECT = process.env.MPD_DIRECT_DIR || path.join(here, 'direct');
 const PORT = Number(process.env.MPD_DESK_PORT || 3210);
 const CONTROL = process.env.MPD_CONTROL_DIR || path.join(os.homedir(), 'LocalWork', 'Projects', 'mpd-control');
 const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
@@ -452,6 +455,7 @@ async function dingtalk(req, res, key, action) {
     const auth = await authStatus();
     if (!auth.ok) return send(res, 400, { error: auth.error });
     if (n.ask) return await askAction(res, key, action, body, n);
+    if (n.replyTo && n.replyTo.direct) return await directAction(res, key, action, body, n);
     const found = await findGroups(key);
     if (!found.ok) return send(res, 400, { error: found.error });
     const num = keyNumber(key);
@@ -755,9 +759,19 @@ async function groupReplies(res, fresh) {
 // 有人 @ 你就清掉那个群的缓存、马上读一次（点「收到」就在这一步），再告诉开着的页面立刻来取。
 // 只引用你、没 @ 你的回复推送里没有，靠 2 分钟一次的轮询发现；推送断了，回到每 30 秒读一次。
 // MPD_DESK_LISTEN=0 关掉推送，只轮询
-const listen = { state: 'off', since: '', error: '', lastAt: '' };
+// 单聊也在同一条推送里（见下面「单聊」）；MPD_DESK_LISTEN_DIRECT=0 只关单聊
+const LISTEN_ON = !/^(0|false|no|off)$/i.test(process.env.MPD_DESK_LISTEN || '');
+const DIRECT_ON = LISTEN_ON && !/^(0|false|no|off)$/i.test(process.env.MPD_DESK_LISTEN_DIRECT || '');
+const listen = { state: 'off', since: '', error: '', lastAt: '', direct: DIRECT_ON ? 'connecting' : 'off', directError: '', directAt: '' };
 const groupTtl = () => (listen.state === 'ready' ? 120_000 : 25_000);
-const listenInfo = () => ({ state: listen.state, since: listen.since, lastAt: listen.lastAt, ...(listen.error && listen.state !== 'ready' ? { error: listen.error } : {}) });
+const listenInfo = () => ({
+  state: listen.state,
+  since: listen.since,
+  lastAt: listen.lastAt,
+  ...(listen.error && listen.state !== 'ready' ? { error: listen.error } : {}),
+  direct: listen.state === 'ready' || listen.direct === 'off' || listen.direct === 'failed' ? listen.direct : 'connecting',
+  ...(listen.direct === 'failed' && listen.directError ? { directError: listen.directError } : {}),
+});
 // 打开着的页面（Server-Sent Events）：有新回复就推一句「group」，页面马上去取
 const liveClients = new Set();
 function pushLive(event, data) {
@@ -778,6 +792,10 @@ function keyOfConversation(cid) {
 }
 // 同一个群几秒内连着来几条，只读一次
 const refreshTimers = new Map();
+function onIm(ev) {
+  if (ev.kind === 'direct') return void onDirect(ev).catch((e) => console.error(`[单聊] 处理一条单聊出错：${e.message}`));
+  onMention(ev);
+}
 function onMention({ conversationId, unknown }) {
   if (unknown) return void console.error(`[实时] 收到一条推送，但认不出是哪个群（字段：${unknown.join(', ')}）；靠轮询兜底`);
   const key = keyOfConversation(conversationId);
@@ -801,14 +819,271 @@ function onMention({ conversationId, unknown }) {
     }, 2000),
   );
 }
-function onListenState({ state, error }) {
+function onListenState({ state, error, direct, directError }) {
   const was = listen.state;
+  const wasDirect = listen.direct;
   listen.state = state;
+  if (direct) listen.direct = direct;
+  if (directError) listen.directError = directError;
   if (state === 'ready') (listen.since = new Date().toISOString()), (listen.error = '');
   if (error) listen.error = error;
-  if (state === 'ready' && was !== 'ready') console.log('[实时] 已连上钉钉推送：群里有人 @ 你会马上读');
+  if (state === 'ready' && was !== 'ready') console.log(`[实时] 已连上钉钉推送：群里有人 @ 你会马上读${listen.direct === 'on' ? '，需求群里的人单聊你也马上显示' : ''}`);
   if (state === 'down' && was === 'ready') console.error(`[实时] 钉钉推送断了，先回到每 30 秒读一次群：${error || ''}`);
-  if (state !== was) pushLive('listen', listenInfo());
+  if (direct === 'failed' && wasDirect !== 'failed') console.error(`[实时] 单聊的推送没连上，先只听 @ 你，30 分钟后再试：${directError || error || ''}`);
+  if (state !== was || listen.direct !== wasDirect) pushLive('listen', listenInfo());
+}
+
+// ---------- 单聊：需求群里的人单聊你 ----------
+// 钉钉把全部单聊实时推过来（和「有人 @ 我」同一条推送，见 lib/dingtalk.mjs listenIm）。这里只在本机脚本里处理，不进 AI、不花 token：
+// 发件人不在「进行中需求的钉钉群」（群名带【单号数字】）里的，读完就丢：不显示、不落盘、不记日志。
+// 留下的按 lib/direct.mjs 的规则判断是哪个需求，记进本机 direct/inbox.json，页面上显示在那个需求的卡上（判断不了的在首页「单聊」栏里让你选）。
+// 单聊不自动点「收到」（公司强调 AI 回复等于本人）。你点「交给总控」，总控读单聊、起草回复（待办 replyTo 带 direct: true），
+// 你在控制台点「发到单聊」，先模拟核对，点「确认发送」才以你本人身份发出，引用对方那条消息、带「AI 发送」角标。
+// 名单不手动维护：进行中需求（开发中到待上线）的群成员，群 30 分钟、成员 10 分钟缓存；发件人不在名单里、名单又过了 2 分钟，先重读一次再丢
+const inbox = createInbox(DIRECT);
+const activeDemands = () =>
+  loadAll(CONTROL, DRAFTS)
+    .demands.filter((d) => BUILD_STAGES.has(d.summary.stage))
+    .map((d) => ({ key: d.summary.key, name: d.summary.name, ledger: d.data }));
+const groupsByKey = new Map();
+async function groupsOfKey(key) {
+  const hit = groupsByKey.get(key);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.value;
+  const v = await findGroups(key);
+  if (v.ok) groupsByKey.set(key, { at: Date.now(), value: v });
+  return v;
+}
+async function membersOfCid(cid) {
+  let mc = memberCache.get(cid);
+  if (!mc || Date.now() - mc.at > 600_000) {
+    mc = { at: Date.now(), value: await groupMembers(cid) };
+    if (mc.value.ok) memberCache.set(cid, mc);
+  }
+  return mc.value;
+}
+// 名单：人的 openDingTalkId → 他在哪几个进行中需求的群里；你自己（群成员里名字对上钉钉登录名的）单列
+let roster = null;
+let rosterBuilding = null;
+async function buildRoster() {
+  const auth = await currentAuth();
+  if (!auth.ok) return { at: Date.now(), ok: false, error: auth.error, byId: new Map(), self: new Set() };
+  const byId = new Map();
+  const self = new Set();
+  let fails = 0;
+  const demands = activeDemands();
+  for (const d of demands) {
+    const g = await groupsOfKey(d.key);
+    if (!g.ok) {
+      fails++;
+      console.error(`[单聊] ${d.key} 找需求群失败：${g.error}`);
+      continue;
+    }
+    for (const grp of g.groups) {
+      const m = await membersOfCid(grp.cid);
+      if (!m.ok) {
+        fails++;
+        console.error(`[单聊] ${d.key} 读群成员失败：${m.error}`);
+        continue;
+      }
+      for (const u of m.members) {
+        if (auth.name && u.names.includes(auth.name)) {
+          self.add(u.openId);
+          continue;
+        }
+        const list = byId.get(u.openId) || [];
+        if (!list.some((x) => x.key === d.key)) list.push({ key: d.key, name: d.name });
+        byId.set(u.openId, list);
+      }
+    }
+  }
+  // 一个群都没读成（dws 出错）不能当成「谁都不在群里」
+  const ok = !(demands.length && fails && !byId.size);
+  return { at: Date.now(), ok, error: ok ? '' : '读不出需求群成员', byId, self };
+}
+function getRoster(maxAge) {
+  if (roster && roster.ok && Date.now() - roster.at < maxAge) return Promise.resolve(roster);
+  rosterBuilding ||= buildRoster()
+    .then((r) => (roster = r))
+    .finally(() => (rosterBuilding = null));
+  return rosterBuilding;
+}
+// 名单读不出来（没登录、dws 出错）时，单聊先在内存里等一会儿再判断：最多 50 条，每分钟试一次，5 次不行就丢（不落盘）
+const directWait = [];
+let directWaitTimer = null;
+function waitDirect(ev, why) {
+  const tries = (ev.tries || 0) + 1;
+  if (tries > 5) return void console.error(`[单聊] 一直读不出需求群成员（${why}），丢掉一条单聊`);
+  if (directWait.length >= 50) directWait.shift();
+  directWait.push({ ...ev, tries });
+  directWaitTimer ||= setTimeout(() => {
+    directWaitTimer = null;
+    for (const e of directWait.splice(0)) onIm(e);
+  }, 60_000);
+}
+async function onDirect(ev) {
+  if (ev.unknown) return void console.error(`[单聊] 收到一条推送，但认不出字段（${ev.unknown.join(', ')}）`);
+  let r = await getRoster(10 * 60_000);
+  if (r.ok && !r.byId.has(ev.senderId) && !r.self.has(ev.senderId) && Date.now() - r.at > 2 * 60_000) r = await getRoster(0);
+  if (!r.ok) return waitDirect(ev, r.error);
+  const mine = r.byId.get(ev.senderId);
+  // 你自己发的，或不是进行中需求群里的人：到这里就丢，什么都不留
+  if (r.self.has(ev.senderId) || !mine) return;
+  const q = ev.quote && (ev.quote.text || ev.quote.sender) ? ev.quote : null;
+  const quoteMine = Boolean(q && (q.senderId ? q.senderId !== ev.senderId : q.sender !== ev.sender));
+  // 只有客套（收到、好的、谢谢、表情……）的不算，除非它引用的是你一句问话
+  if (isPolite(ev.text, q, quoteMine)) return;
+  const msg = {
+    ...ev,
+    text: plainText(ev.text).slice(0, 2000),
+    quote: q ? { who: quoteMine ? '' : String(q.sender || ''), text: plainText(q.text).slice(0, 80), mine: quoteMine } : null,
+  };
+  if (!inbox.add(msg, mine)) return;
+  listen.directAt = new Date().toISOString();
+  console.log(`[单聊] 需求群里的人单聊你一条（${mine.map((x) => x.key).join('、')}）`);
+  pushLive('direct', {});
+}
+// 台账顶层 directReadAt：{ "<名字>": "YYYY-MM-DD HH:MM" }，总控读这个人的单聊读到哪（钉钉时间）
+const MINUTE_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
+function readAtOf(ledgers, key, who) {
+  const v = ledgers.get(key)?.directReadAt;
+  const s = v && typeof v === 'object' ? String(v[who] || '') : '';
+  return MINUTE_RE.test(s) ? s : '';
+}
+// 给页面的：不带会话 id、人 id、消息 id
+function directView() {
+  const active = activeDemands();
+  const ledgers = new Map(active.map((d) => [d.key, d.ledger]));
+  const list = active.map(({ key, name }) => ({ key, name }));
+  const chats = [];
+  for (const [cid, c] of Object.entries(inbox.chats())) {
+    const pending = pendingOf(c);
+    const mine = (c.demands || []).filter((d) => ledgers.has(d.key));
+    const g = judgeDemand(pending.map((m) => m.text).join('\n'), mine, list);
+    const key = c.pick && ledgers.has(c.pick) ? c.pick : g.key;
+    // 总控已经在台账里记过读到哪的，不再提醒
+    const readAt = key ? readAtOf(ledgers, key, c.sender) : '';
+    const live = pending.filter((m) => !readAt || m.time.slice(0, 16) > readAt);
+    const waiting = (c.handed || []).filter(
+      (x) => !x.cleared && x.upTo > (c.doneUpTo || '') && !(readAtOf(ledgers, x.key, c.sender) >= x.upTo.slice(0, 16)) && Date.now() - Date.parse(x.at) < 7 * 864e5,
+    );
+    if (!live.length && !waiting.length) continue;
+    chats.push({
+      id: chatToken(cid),
+      sender: c.sender,
+      key,
+      picked: Boolean(c.pick && key === c.pick),
+      guess: { key: g.key, how: g.how, basis: g.basis },
+      options: g.options.map(({ key: k, name }) => ({ key: k, name })),
+      messages: live.map((m) => ({ time: m.time, text: m.text, quote: m.quote })),
+      handed: waiting.map(({ id, at, key: k, upTo, count }) => ({ id, at, key: k, upTo, count })),
+    });
+  }
+  const last = (x) => (x.messages.length ? x.messages[x.messages.length - 1].time : x.handed.map((h) => h.upTo).sort().pop() || '');
+  chats.sort((a, b) => (last(a) < last(b) ? 1 : -1));
+  return { ok: true, chats, listen: listenInfo() };
+}
+// 选需求、不用管、交给总控：只改本机 direct/inbox.json，不改台账
+async function directPost(req, res, token, action) {
+  if (!ORIGINS.has(req.headers.origin || '')) return send(res, 403, { error: '只接受控制台自己页面的请求' });
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: '只接受 JSON' });
+  if (!/^[0-9a-f]{12}$/.test(token)) return send(res, 400, { error: '单聊编号不对' });
+  try {
+    const body = JSON.parse(await readBody(req, 4 * 1024));
+    const key = String(body.key || '');
+    const upTo = String(body.upTo || '');
+    const isActive = () => KEY_RE.test(key) && activeDemands().some((d) => d.key === key);
+    let ok;
+    if (action === 'pick') {
+      if (!isActive()) return send(res, 400, { error: '只能选进行中的需求' });
+      ok = inbox.pick(token, key);
+    } else if (action === 'dismiss') ok = inbox.dismiss(token, upTo, String(body.handed || ''));
+    else {
+      if (!isActive()) return send(res, 400, { error: '只能交给进行中需求的总控' });
+      ok = inbox.hand(token, key, upTo);
+    }
+    if (!ok) return send(res, 404, { error: '找不到这几条单聊（可能已经处理过），刷新一下' });
+    return send(res, 200, { ok: true });
+  } catch (e) {
+    return send(res, 400, { error: e.message });
+  }
+}
+// 回复单聊：待办写了 replyTo 且 direct: true（总控按 dingtalk-send.md 起草的）。
+// 找人：先看控制台收到过的单聊（名字对上的；对上几个人时只看交给过这个需求的），再看这个需求群的成员，最后按名字查通讯录；只认唯一一个
+async function directPerson(key, who) {
+  const chats = Object.entries(inbox.chats()).filter(([, c]) => c.sender === who);
+  const one = (list) => {
+    const ids = [...new Set(list.map(([, c]) => c.senderId))];
+    if (ids.length !== 1) return null;
+    const [cid, c] = list.find(([, x]) => x.senderId === ids[0]);
+    return { openId: c.senderId, name: c.sender, cid, how: '控制台收到过对方的单聊' };
+  };
+  const hit = one(chats) || one(chats.filter(([, c]) => (c.handed || []).some((x) => x.key === key)));
+  if (hit) return hit;
+  const withCid = (p) => ({ ...p, cid: (Object.entries(inbox.chats()).find(([, c]) => c.senderId === p.openId) || [''])[0] });
+  const g = await groupsOfKey(key);
+  if (g.ok)
+    for (const grp of g.groups) {
+      const m = await membersOfCid(grp.cid);
+      const u = m.ok ? matchMember(m.members, who) : null;
+      if (u) return withCid({ openId: u.openId, name: u.name, how: `需求群「${grp.name}」里的成员` });
+    }
+  const p = await findPeople(who);
+  if (p.ok && p.people.length === 1) return withCid({ openId: p.people[0].openId, name: p.people[0].name, how: '按名字在钉钉通讯录里找到' });
+  return null;
+}
+// 要引用的那条：先在本机收到过的单聊里找（时间到分钟对上的最后一条），没有再用 dws 读单聊那一分钟
+async function directQuote(person, at) {
+  const c = person.cid ? inbox.chats()[person.cid] : null;
+  const local = c ? c.messages.filter((m) => m.time.startsWith(at)).pop() : null;
+  if (local) return { id: local.msgId, sender: c.sender, time: local.time, text: local.text.slice(0, 200) };
+  const f = await findDirectMessage(person.openId, at);
+  if (!f.ok) throw new Error(f.error);
+  return f.message;
+}
+async function directAction(res, key, action, body, n) {
+  const rt = n.replyTo;
+  const text = dropLeadingAt(n.message);
+  const hash = textHash(n.message);
+  const person = await directPerson(key, rt.who);
+  if (!person) return send(res, 400, { error: `没找到「${rt.who}」是谁：控制台没收到过这个名字的单聊，需求群和通讯录里也对不上唯一一个人。让总控把 replyTo.who 写成钉钉上显示的名字` });
+  const token = memberToken(person.openId);
+  if (action === 'preview') {
+    const q = await directQuote(person, rt.at);
+    return send(res, 200, { direct: true, text, textHash: hash, to: n.to, who: n.who, replyTo: rt, person: { token, name: person.name, how: person.how }, quote: q ? { sender: q.sender, time: q.time, text: q.text } : null, dryRunOnly: DRY_RUN_ONLY });
+  }
+  // 发送：正文要和预览时一样，人要还是那个人；预览时找到了要引用的消息，发的时候再找一次
+  if (String(body.textHash || '') !== hash) return send(res, 409, { error: '要发的话刚被总控改过，重新点一次看新内容' });
+  if (String(body.person || '') !== token) return send(res, 409, { error: '要发给的人和刚才看到的不一样了，重新点一次' });
+  const quote = body.quote ? await directQuote(person, rt.at) : null;
+  if (body.quote && !quote) return send(res, 409, { error: '要引用的那条消息在单聊里找不到了（可能撤回了），重新点一次' });
+  const idem = idemKey(key, `${n.ref}-dm`, person.openId, text);
+  let p = null;
+  let note = '';
+  if (quote) {
+    p = await prepareDirectReply({ openId: person.openId, cid: person.cid, refMsgId: quote.id, text, idem: `${idem}-re` });
+    // 引用回复没核对上（dws 不认那条消息、核对不了收件人）：改成普通单聊发，收件人和正文照样先核对
+    if (!p.ok) (note = `没能引用对方那条（${p.error}），作为普通单聊发出`), (p = null);
+  }
+  if (!p) p = await preparePerson({ openId: person.openId, text, idem });
+  if (!p.ok) return send(res, 400, { error: note ? `${note}也没核对上：${p.error}` : p.error });
+  const out = await p.send();
+  if (!out.ok) return send(res, 400, { error: out.error });
+  const item = {
+    id: crypto.randomUUID(),
+    at: new Date().toISOString(),
+    mode: 'direct',
+    refs: (n.items || []).map((it) => it.id).filter(Boolean).length ? n.items.map((it) => it.id).filter(Boolean) : [n.ref].filter(Boolean),
+    do: n.do,
+    to: person.name,
+    quoted: quote && !note ? { sender: quote.sender, time: quote.time } : null,
+    personOpenId: person.openId,
+    textHash: hash,
+    dryRun: Boolean(out.dryRun),
+    deliveryStatus: out.deliveryStatus,
+    openMessageId: out.openMessageId,
+    note,
+  };
+  return send(res, 200, { item: recordSent(key, item) });
 }
 
 const server = http.createServer((req, res) => {
@@ -824,13 +1099,16 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && ri) return void saveReplyImage(req, res, decodeURIComponent(ri[1]));
   const gd = /^\/api\/group-replies\/([^/]+)\/dismiss$/.exec(url.pathname);
   if (req.method === 'POST' && gd) return void dismissGroup(req, res, decodeURIComponent(gd[1]));
+  const dp = /^\/api\/direct\/([^/]+)\/(pick|dismiss|hand)$/.exec(url.pathname);
+  if (req.method === 'POST' && dp) return void directPost(req, res, decodeURIComponent(dp[1]), dp[2]);
   const dt = /^\/api\/dingtalk\/([^/]+)\/(preview|send)$/.exec(url.pathname);
   if (req.method === 'POST' && dt) return void dingtalk(req, res, decodeURIComponent(dt[1]), dt[2]);
-  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: '只支持 GET（审查标记、答复记录、发到群和群回复「不用管」除外）' });
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: '只支持 GET（审查标记、答复记录、发到群、群回复和单聊的「不用管」除外）' });
   if (url.pathname === '/api/replies') return send(res, 200, allReplies());
   if (url.pathname === '/api/sent') return send(res, 200, allSent());
   if (url.pathname === '/api/group-replies') return void groupReplies(res, url.searchParams.get('fresh') === '1').catch((e) => send(res, 500, { error: e.message }));
   if (url.pathname === '/api/live') return liveStream(req, res);
+  if (url.pathname === '/api/direct') return send(res, 200, directView());
   const ak = /^\/api\/asks\/([^/]+)$/.exec(url.pathname);
   if (ak) {
     const key = decodeURIComponent(ak[1]);
@@ -953,7 +1231,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`MPD 控制台：http://127.0.0.1:${PORT}  （台账目录 ${tilde(CONTROL)}，只读；审查材料 ${tilde(NOTES_ROOT)}）`);
 });
 
-const listener = /^(0|false|no|off)$/i.test(process.env.MPD_DESK_LISTEN || '') ? null : listenMentions({ onEvent: onMention, onState: onListenState });
+const listener = LISTEN_ON ? listenIm({ direct: DIRECT_ON, onEvent: onIm, onState: onListenState }) : null;
 // 退出时先让 dws 取消订阅再走
 for (const sig of ['SIGTERM', 'SIGINT'])
   process.on(sig, () => {

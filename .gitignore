@@ -16,3 +16,5 @@ acked/
 asks/
 # 本机配置：问卷工具装在哪、合并用什么命令（见 lib/asks.mjs）
 local.json
+# 需求群里的人单聊你的消息（含钉钉的会话 id、人 id、消息 id 和原文）：只留本机
+direct/
