@@ -1897,14 +1897,24 @@ function groupBlock(d, compact) {
 }
 
 // ---------- 需求群里的人单聊你 ----------
-// 服务端实时收全部单聊，只留「进行中需求群」里的人发的，按脚本规则判断是哪个需求（消息里的单号 → 对方只在一个需求群 → 标题里的词），
-// 记在服务端本机 direct/（不进台账）。判断出来的显示在那个需求的卡上（和群回复一个样式），可以改选；判断不了的在首页最上面「单聊」栏里让你选。
+// 服务端实时收全部单聊，只留「进行中需求群」里的人发的，先按单号分成几件事，再按脚本规则判断各是哪个需求
+// （消息里的单号 → 单号在哪个需求的台账里 → 没写单号的看对方是不是只在一个需求群 → 标题里的词），记在服务端本机 direct/（不进台账）。
+// 判断出来的显示在那个需求的卡上（和群回复一个样式），可以改选；判断不了的在首页最上面「单聊」栏里让你选；
+// 写了别的单号、和进行中需求都对不上的，在它下面「不属于进行中的需求」栏，不往需求卡上放。
 // 单聊不自动点「收到」。「交给总控」复制要说的话、打开总控，总控读单聊、起草回复（replyTo 带 direct），你在控制台「发到单聊」；
 // 总控在台账 directReadAt 里记过读到哪，或你点了「不用管」，就从卡上清掉
-state.direct = { chats: [] };
+state.direct = { chats: [], handed: [] };
+// 点完以后：收起这一块里开着的折叠区（按钮自己就在「改选」里，开着页面不重画）再重读；别处还开着折叠区、没重画的，按钮上写明已经办了
+function directDone(b, label) {
+  b.textContent = label;
+  for (const x of b.closest('.direct-topic, .direct-new')?.querySelectorAll('details[open]') || []) x.open = false;
+  loadDirect();
+}
+const msgIds = (c) => c.messages.map((m) => m.id);
 const directOf = (d) => state.direct.chats.filter((c) => c.key === d.key && c.messages.length);
-const directUnsure = () => state.direct.chats.filter((c) => !c.key && c.messages.length);
-const directHandedOf = (d) => state.direct.chats.flatMap((c) => c.handed.filter((x) => x.key === d.key).map((x) => ({ c, x })));
+const directUnsure = () => state.direct.chats.filter((c) => !c.key && !c.others.length);
+const directOther = () => state.direct.chats.filter((c) => !c.key && c.others.length);
+const directHandedOf = (d) => state.direct.handed.filter((x) => x.key === d.key);
 async function directApi(c, action, body) {
   const res = await fetch(`/api/direct/${encodeURIComponent(c.id)}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
@@ -1916,7 +1926,7 @@ function directHandText(d, c) {
     return `- ${c.sender} ${msgTime(m.time)}${q}：${m.text.replace(/\s+/g, ' ').slice(0, 120)}`;
   });
   return [
-    `钉钉单聊里 ${c.sender} 找我，${c.messages.length} 条新消息（${c.picked ? `我选的 ${d.key}` : `控制台判断是 ${d.key}，依据：${c.guess.basis}`}），请按 dingtalk-send.md「Direct messages」读一次并处理（下面的时间按钉钉命令行）：`,
+    `钉钉单聊里 ${c.sender} 找我，${c.messages.length} 条新消息（${c.picked ? `我选的 ${d.key}` : `控制台判断是 ${d.key}，依据：${c.guess.basis}`}），请按 dingtalk-send.md「Direct messages」读一次，只处理下面这几条说的事；对方同一段时间里说的别的事，控制台另外放了，不用管（下面的时间按钉钉命令行）：`,
     ...lines,
     '跟已有问题相关的记进那个问题的经过（来源写「钉钉单聊」）；要我回的加待办，写好 replyTo（带 "direct": true）和回复草稿；最后更新 directReadAt，按规则提交推送。不是这个需求的，告诉我是哪个。不要自己在单聊里回复。',
   ].join('\n');
@@ -1934,7 +1944,7 @@ function directSkipBtn(c, body, label, title) {
         b.disabled = true;
         try {
           await directApi(c, 'dismiss', body);
-          loadDirect();
+          directDone(b, '已清掉');
         } catch (err) {
           b.disabled = false;
           showNotice('direct-skip', 'warn', h('span', null, `没清掉：${err.message}`), 10000);
@@ -1960,8 +1970,8 @@ function directPickBtns(c, cls) {
             const b = e.currentTarget;
             b.disabled = true;
             try {
-              await directApi(c, 'pick', { key: o.key });
-              loadDirect();
+              await directApi(c, 'pick', { key: o.key, msgs: msgIds(c) });
+              directDone(b, `已归到 ${o.key}`);
             } catch (err) {
               b.disabled = false;
               showNotice('direct-pick', 'warn', h('span', null, `没选上：${err.message}`), 10000);
@@ -1988,8 +1998,8 @@ function directMsgs(c, compact) {
   );
 }
 function directChat(c, d, compact) {
-  const upTo = c.messages[c.messages.length - 1].time;
-  const skip = directSkipBtn(c, { upTo }, '不用管', '这几条单聊不用处理：从卡上清掉，不改台账；之后对方再单聊你照样提醒');
+  const msgs = msgIds(c);
+  const skip = directSkipBtn(c, { msgs }, '不用管', '这几条单聊不用处理：从卡上清掉，不改台账；之后对方再单聊你照样提醒');
   const href = claudeHref(d.threads?.control?.sessionId);
   const hand = href
     ? h(
@@ -2008,7 +2018,7 @@ function directChat(c, d, compact) {
               return;
             }
             // 先记下「交给总控了」，再打开总控（跳转要趁这次点击）；记不上也照样打开
-            directApi(c, 'hand', { key: d.key, upTo })
+            directApi(c, 'hand', { key: d.key, msgs })
               .then(loadDirect)
               .catch((err) => showNotice('direct-hand', 'warn', h('span', null, `已复制，但没记下交给总控：${err.message}`), 10000));
             location.href = href;
@@ -2042,12 +2052,12 @@ function directBlock(d, compact) {
     'div',
     { class: 'direct-wrap' },
     chats.map((c) => directChat(c, d, compact)),
-    handed.map(({ c, x }) =>
+    handed.map((x) =>
       h(
         'div',
         { class: 'direct-handed' },
-        h('span', null, `${c.sender} 的 ${x.count} 条单聊 ${shortTime(x.at)} 已交给总控，等总控记进来`),
-        directSkipBtn(c, { handed: x.id }, '不用管', '总控已经处理过、只是台账没记 directReadAt：把这一行清掉'),
+        h('span', null, `${x.sender} 的 ${x.count} 条单聊 ${shortTime(x.at)} 已交给总控，等总控记进来`),
+        directSkipBtn({ id: x.chat }, { handed: x.id }, '不用管', '总控已经处理过、只是台账没记 directReadAt：把这一行清掉'),
       ),
     ),
   );
@@ -2070,11 +2080,55 @@ function directUnsureBlock() {
           { class: 'group-new-head' },
           h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }),
           h('b', null, `${c.sender} 单聊你 ${c.messages.length} 条`),
-          h('span', { class: 'group-new-btns' }, directSkipBtn(c, { upTo: c.messages[c.messages.length - 1].time }, '不用管', '这几条单聊不用处理：清掉，之后对方再单聊你照样提醒')),
+          h('span', { class: 'group-new-btns' }, directSkipBtn(c, { msgs: msgIds(c) }, '不用管', '这几条单聊不用处理：清掉，之后对方再单聊你照样提醒')),
         ),
         h('div', { class: 'direct-basis' }, c.guess.basis),
         h('div', { class: 'direct-pick' }, directPickBtns(c)),
         directMsgs(c, false),
+      ),
+    ),
+  );
+}
+
+// 首页「单聊」栏下面：写了别的单号、和进行中需求都对不上的。一个人一张卡，里面一个单号一行，各自点「不用管」或归到某个需求
+function directOtherBlock() {
+  const list = directOther();
+  if (!list.length) return null;
+  const people = new Map();
+  for (const c of list) people.set(c.id, [...(people.get(c.id) || []), c]);
+  return h(
+    'section',
+    { class: 'direct-unsure direct-other' },
+    h('h2', null, '不属于进行中的需求', h('span', { class: 'count' }, list.length)),
+    h('p', { class: 'direct-unsure-tip' }, '需求群里的人单聊你，写的单号和进行中的需求都对不上，所以没放到需求卡上。记下来或处理完，点「不用管」清掉。'),
+    [...people.values()].map((mine) =>
+      h(
+        'div',
+        { class: 'group-new direct-new' },
+        h(
+          'div',
+          { class: 'group-new-head' },
+          h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }),
+          h('b', null, `${mine[0].sender} 单聊你 ${mine.length} 件事`),
+          mine.length > 1
+            ? h('span', { class: 'group-new-btns' }, directSkipBtn(mine[0], { msgs: mine.flatMap(msgIds) }, '全部不用管', `${mine[0].sender} 的这 ${mine.length} 件都清掉，之后对方再单聊你照样提醒`))
+            : null,
+        ),
+        // 最早说的排最前，和钉钉里的顺序一样
+        [...mine].reverse().map((c) =>
+          h(
+            'div',
+            { class: 'direct-topic' },
+            h(
+              'div',
+              { class: 'direct-topic-head' },
+              h('span', { class: 'direct-topic-keys' }, c.others.map((o) => (o.url ? h('a', { href: o.url, target: '_blank', rel: 'noopener noreferrer', title: '打开 Jira' }, o.key) : h('b', null, o.key)))),
+              h('span', { class: 'group-new-btns' }, directSkipBtn(c, { msgs: msgIds(c) }, '不用管', '这件事不用在控制台处理：清掉，之后对方再单聊你照样提醒')),
+            ),
+            directMsgs(c, false),
+            h('details', { class: 'direct-move' }, h('summary', { title: '其实是某个进行中需求的事，就选那个需求' }, '归到某个需求'), h('div', { class: 'direct-pick' }, directPickBtns(c))),
+          ),
+        ),
       ),
     ),
   );
@@ -2375,10 +2429,11 @@ function renderInbox() {
   const nDone = doingAll.filter((k) => k === 'done').length;
   const doingText = [nBusy ? `${nBusy} 个在忙` : '', nDone ? `${nDone} 个刚办完` : ''].filter(Boolean).join('，');
   const unsure = loading ? 0 : directUnsure().length;
+  const other = loading ? 0 : directOther().length;
   const head = h(
     'div',
     { class: 'page-head' },
-    h('div', null, h('h1', null, '等你处理'), h('p', null, loading ? '读取台账中…' : `${total ? `${total} 件事，来自 ${withNeeds} 个需求` : unsure ? '需求卡上没有等你的事' : '现在没有等你的事'}${unsure ? `；单聊里 ${unsure} 个人等你选需求` : ''}${doingText ? `；另有 ${doingText}` : ''}`)),
+    h('div', null, h('h1', null, '等你处理'), h('p', null, loading ? '读取台账中…' : `${total ? `${total} 件事，来自 ${withNeeds} 个需求` : unsure || other ? '需求卡上没有等你的事' : '现在没有等你的事'}${unsure ? `；单聊里 ${unsure} 件事等你选需求` : ''}${other ? `；另有 ${other} 件单聊不属于进行中的需求` : ''}${doingText ? `；另有 ${doingText}` : ''}`)),
   );
   const stages = INBOX_STAGES.filter((stage) => stage !== '已上线' || active.some((d) => d.stage === stage && todoN(d)));
   const filled = (stage) => loading || active.some((d) => d.stage === stage && (todoN(d) || (stage !== '已上线' && d.brief && doingOf(d))));
@@ -2416,6 +2471,7 @@ function renderInbox() {
       head,
       buildStrip(),
       loading ? null : directUnsureBlock(),
+      loading ? null : directOtherBlock(),
       anyDraft ? h('div', { class: 'notice soft' }, icon('alert'), h('div', null, '这些简报是控制台试写的草稿，不是总控写的。规则定下来以后，由各需求的总控自己维护。')) : null,
       board,
       h('p', { class: 'inbox-tip' }, '已上线的需求只在还有事等你时出现在这里；全部需求去', h('a', { href: '#/board' }, '看板'), '看。'),
@@ -2756,7 +2812,7 @@ function takeSnapshot(list) {
 
 // Dock 角标和窗口标题：还没处理的待办数（和首页「等你处理」一致）
 function updateBadge(list) {
-  const count = list.filter((d) => INBOX_STAGES.includes(d.stage)).reduce((s, d) => s + todoN(d), 0) + directUnsure().length;
+  const count = list.filter((d) => INBOX_STAGES.includes(d.stage)).reduce((s, d) => s + todoN(d), 0) + directUnsure().length + directOther().length;
   try {
     if (navigator.setAppBadge) count ? navigator.setAppBadge(count) : navigator.clearAppBadge();
   } catch {}
@@ -2833,7 +2889,7 @@ async function loadDirect() {
     const res = await fetch('/api/direct', { cache: 'no-store' });
     if (!res.ok) return;
     const v = await res.json();
-    state.direct = { chats: v.chats || [] };
+    state.direct = { chats: v.chats || [], handed: v.handed || [] };
     if (v.listen) state.listen = v.listen;
   } catch {
     return;

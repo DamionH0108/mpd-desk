@@ -643,6 +643,12 @@ a.need-item-id:hover { color: var(--accent); }
 .direct-unsure > h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 15px; }
 .direct-unsure > h2 .count { font-size: 11.5px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 99px; padding: 0 7px; line-height: 18px; }
 .direct-unsure-tip { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
+/* 不属于进行中的需求：一个人一张卡，里面一个单号一段 */
+.direct-topic { margin-top: 10px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--accent) 18%, transparent); }
+.direct-topic-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13px; }
+.direct-topic-keys { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.direct-topic-keys a { color: var(--accent); }
+.direct-topic .direct-move { margin-top: 8px; font-size: 12px; }
 
 /* ---------- 窄屏 ---------- */
 @media (max-width: 1080px) {

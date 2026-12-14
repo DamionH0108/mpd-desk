@@ -16,7 +16,7 @@ import { readGate, arrangeGate, GATE_LEDGER, GATE_TITLE } from './lib/gate.mjs';
 import { buildStatus, deliveryFor, commitDiff, commitBriefs } from './lib/builds.mjs';
 import { annotateBasis } from './lib/basis.mjs';
 import { DRY_RUN_ONLY, ackMessage, authStatus, dropLeadingAt, findDirectMessage, findGroups, findMessage, findPeople, groupBody, groupMembers, groupMessagesSince, idemKey, keyNumber, listenIm, matchMember, memberToken, plainText, prepareDirectReply, prepareGroup, preparePerson, prepareReply, reactedBy, textHash } from './lib/dingtalk.mjs';
-import { chatToken, createInbox, judgeDemand, pendingOf } from './lib/direct.mjs';
+import { chatToken, createInbox, judgeTopic, keysIn, msgToken, pendingOf, splitTopics } from './lib/direct.mjs';
 import { ASK_STATUS, askLink, forgetAsks, listAsks } from './lib/asks.mjs';
 
 // test 构建只看还在做的需求（已上线的不用再盯构建）
@@ -836,14 +836,15 @@ function onListenState({ state, error, direct, directError }) {
 // ---------- 单聊：需求群里的人单聊你 ----------
 // 钉钉把全部单聊实时推过来（和「有人 @ 我」同一条推送，见 lib/dingtalk.mjs listenIm）。这里只在本机脚本里处理，不进 AI、不花 token：
 // 发件人不在「进行中需求的钉钉群」（群名带【单号数字】）里的，读完就丢：不显示、不落盘、不记日志。
-// 留下的按 lib/direct.mjs 的规则判断是哪个需求，记进本机 direct/inbox.json，页面上显示在那个需求的卡上（判断不了的在首页「单聊」栏里让你选）。
+// 留下的按 lib/direct.mjs 的规则，先按单号分成几件事，再判断各是哪个需求，记进本机 direct/inbox.json，页面上显示在那个需求的卡上
+// （判断不了的在首页「单聊」栏里让你选；写了别的单号、和进行中需求都对不上的，在首页「不属于进行中的需求」栏）。
 // 单聊不自动点「收到」（公司强调 AI 回复等于本人）。你点「交给总控」，总控读单聊、起草回复（待办 replyTo 带 direct: true），
 // 你在控制台点「发到单聊」，先模拟核对，点「确认发送」才以你本人身份发出，引用对方那条消息、带「AI 发送」角标。
 // 名单不手动维护：进行中需求（开发中到待上线）的群成员，群 30 分钟、成员 10 分钟缓存；发件人不在名单里、名单又过了 2 分钟，先重读一次再丢
 const inbox = createInbox(DIRECT);
-const activeDemands = () =>
-  loadAll(CONTROL, DRAFTS)
-    .demands.filter((d) => BUILD_STAGES.has(d.summary.stage))
+const activeDemands = (all = loadAll(CONTROL, DRAFTS).demands) =>
+  all
+    .filter((d) => BUILD_STAGES.has(d.summary.stage))
     .map((d) => ({ key: d.summary.key, name: d.summary.name, ledger: d.data }));
 const groupsByKey = new Map();
 async function groupsOfKey(key) {
@@ -949,38 +950,72 @@ function readAtOf(ledgers, key, who) {
   const s = v && typeof v === 'object' ? String(v[who] || '') : '';
   return MINUTE_RE.test(s) ? s : '';
 }
-// 给页面的：不带会话 id、人 id、消息 id
+// 给页面的：不带会话 id、人 id、消息 id（消息只给一个本机算的短编号）。
+// chats：一个人的一件事一条（同一个需求的并在一起）；handed：交给过总控、台账还没记的几批
 function directView() {
-  const active = activeDemands();
+  const all = loadAll(CONTROL, DRAFTS).demands;
+  const active = activeDemands(all);
   const ledgers = new Map(active.map((d) => [d.key, d.ledger]));
   const list = active.map(({ key, name }) => ({ key, name }));
+  const prefixes = new Set(all.map((d) => d.summary.key.replace(/-\d+$/, '')));
+  // 台账里有没有这个单号：整个台账当文字找，写了别的单号时才用到
+  const texts = new Map();
+  const inLedger = (demand, k) => {
+    if (!texts.has(demand)) texts.set(demand, JSON.stringify(ledgers.get(demand) || {}));
+    return new RegExp(`(?<![A-Za-z0-9])${k}(?!\\d)`).test(texts.get(demand));
+  };
+  const isOther = (keys) => keys.length > 0 && !keys.some((k) => ledgers.has(k) || active.some((d) => inLedger(d.key, k)));
+  const keysOf = (m) => {
+    const own = keysIn(m.text, list, prefixes);
+    return own.size || !m.quote ? own : keysIn(m.quote.text, list, prefixes);
+  };
   const chats = [];
+  const handed = [];
   for (const [cid, c] of Object.entries(inbox.chats())) {
-    const pending = pendingOf(c);
+    const id = chatToken(cid);
+    for (const x of c.handed || [])
+      if (!x.cleared && x.upTo > (c.doneUpTo || '') && !(readAtOf(ledgers, x.key, c.sender) >= x.upTo.slice(0, 16)) && Date.now() - Date.parse(x.at) < 7 * 864e5)
+        handed.push({ chat: id, sender: c.sender, id: x.id, at: x.at, key: x.key, count: x.count });
+    const pending = new Set(pendingOf(c));
+    if (!pending.size) continue;
     const mine = (c.demands || []).filter((d) => ledgers.has(d.key));
-    const g = judgeDemand(pending.map((m) => m.text).join('\n'), mine, list);
-    const key = c.pick && ledgers.has(c.pick) ? c.pick : g.key;
-    // 总控已经在台账里记过读到哪的，不再提醒
-    const readAt = key ? readAtOf(ledgers, key, c.sender) : '';
-    const live = pending.filter((m) => !readAt || m.time.slice(0, 16) > readAt);
-    const waiting = (c.handed || []).filter(
-      (x) => !x.cleared && x.upTo > (c.doneUpTo || '') && !(readAtOf(ledgers, x.key, c.sender) >= x.upTo.slice(0, 16)) && Date.now() - Date.parse(x.at) < 7 * 864e5,
-    );
-    if (!live.length && !waiting.length) continue;
-    chats.push({
-      id: chatToken(cid),
-      sender: c.sender,
-      key,
-      picked: Boolean(c.pick && key === c.pick),
-      guess: { key: g.key, how: g.how, basis: g.basis },
-      options: g.options.map(({ key: k, name }) => ({ key: k, name })),
-      messages: live.map((m) => ({ time: m.time, text: m.text, quote: m.quote })),
-      handed: waiting.map(({ id, at, key: k, upTo, count }) => ({ id, at, key: k, upTo, count })),
-    });
+    const groups = new Map();
+    for (const t of splitTopics(c.messages, { keysOf, isOther, isPending: (m) => pending.has(m) })) {
+      const g = judgeTopic(t, mine, list, inLedger);
+      const pick = t.messages.map((m) => m.pick).filter((k) => k && ledgers.has(k)).pop() || '';
+      const key = pick || g.key;
+      // 总控已经在台账里记过读到哪的，不再提醒
+      const readAt = key ? readAtOf(ledgers, key, c.sender) : '';
+      const live = t.messages.filter((m) => pending.has(m) && (!readAt || m.time.slice(0, 16) > readAt));
+      if (!live.length) continue;
+      const gid = key ? `${key}|${pick ? 1 : 0}` : `${g.how}|${(g.others || []).join(',')}|${g.basis}`;
+      const hit = groups.get(gid);
+      if (hit) {
+        hit.messages.push(...live);
+        if (!hit.basis.includes(g.basis)) hit.basis.push(g.basis);
+      } else groups.set(gid, { key, picked: Boolean(pick), g, basis: [g.basis], messages: live });
+    }
+    for (const { key, picked, g, basis, messages } of groups.values())
+      chats.push({
+        id,
+        sender: c.sender,
+        key,
+        picked,
+        guess: { key: g.key, how: g.how, basis: basis.join('；') },
+        others: (g.others || []).map((k) => ({ key: k, url: linkOf(messages, k) })),
+        options: g.options.map(({ key: k, name }) => ({ key: k, name })),
+        messages: messages.map((m) => ({ id: msgToken(m), time: m.time, text: m.text, quote: m.quote })),
+      });
   }
-  const last = (x) => (x.messages.length ? x.messages[x.messages.length - 1].time : x.handed.map((h) => h.upTo).sort().pop() || '');
+  const last = (x) => x.messages[x.messages.length - 1].time;
   chats.sort((a, b) => (last(a) < last(b) ? 1 : -1));
-  return { ok: true, chats, listen: listenInfo() };
+  return { ok: true, chats, handed, listen: listenInfo() };
+}
+// 消息里这个单号的 Jira 链接（只认 https 的 /browse/<单号>），没有就不给链接
+function linkOf(messages, key) {
+  for (const m of messages)
+    for (const u of m.text.matchAll(/https:\/\/[A-Za-z0-9.-]+\/browse\/([A-Za-z][A-Za-z0-9]*-\d+)/g)) if (u[1].toUpperCase() === key) return u[0];
+  return '';
 }
 // 选需求、不用管、交给总控：只改本机 direct/inbox.json，不改台账
 async function directPost(req, res, token, action) {
@@ -990,16 +1025,17 @@ async function directPost(req, res, token, action) {
   try {
     const body = JSON.parse(await readBody(req, 4 * 1024));
     const key = String(body.key || '');
-    const upTo = String(body.upTo || '');
+    const ids = Array.isArray(body.msgs) ? body.msgs.map(String).slice(0, 50) : [];
+    if (!body.handed && !ids.length) return send(res, 400, { error: '没说是哪几条，刷新一下页面再点' });
     const isActive = () => KEY_RE.test(key) && activeDemands().some((d) => d.key === key);
     let ok;
     if (action === 'pick') {
       if (!isActive()) return send(res, 400, { error: '只能选进行中的需求' });
-      ok = inbox.pick(token, key);
-    } else if (action === 'dismiss') ok = inbox.dismiss(token, upTo, String(body.handed || ''));
+      ok = inbox.pick(token, key, ids);
+    } else if (action === 'dismiss') ok = inbox.dismiss(token, ids, String(body.handed || ''));
     else {
       if (!isActive()) return send(res, 400, { error: '只能交给进行中需求的总控' });
-      ok = inbox.hand(token, key, upTo);
+      ok = inbox.hand(token, key, ids);
     }
     if (!ok) return send(res, 404, { error: '找不到这几条单聊（可能已经处理过），刷新一下' });
     return send(res, 200, { ok: true });
