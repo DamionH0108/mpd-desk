@@ -1907,7 +1907,7 @@ state.direct = { chats: [], handed: [] };
 // 点完以后：收起这一块里开着的折叠区（按钮自己就在「改选」里，开着页面不重画）再重读；别处还开着折叠区、没重画的，按钮上写明已经办了
 function directDone(b, label) {
   b.textContent = label;
-  for (const x of b.closest('.direct-topic, .direct-new')?.querySelectorAll('details[open]') || []) x.open = false;
+  for (const x of b.closest('.chat-row, .direct-new')?.querySelectorAll('details[open]') || []) x.open = false;
   loadDirect();
 }
 const msgIds = (c) => c.messages.map((m) => m.id);
@@ -1931,12 +1931,12 @@ function directHandText(d, c) {
     '跟已有问题相关的记进那个问题的经过（来源写「钉钉单聊」）；要我回的加待办，写好 replyTo（带 "direct": true）和回复草稿；最后更新 directReadAt，按规则提交推送。不是这个需求的，告诉我是哪个。不要自己在单聊里回复。',
   ].join('\n');
 }
-function directSkipBtn(c, body, label, title) {
+function directSkipBtn(c, body, label, title, cls = 'reply-quick choice') {
   return h(
     'button',
     {
       type: 'button',
-      class: 'reply-quick choice',
+      class: cls,
       title,
       onclick: async (e) => {
         e.preventDefault();
@@ -1982,6 +1982,19 @@ function directPickBtns(c, cls) {
       ),
     );
 }
+// 钉钉的分享卡片会把同一个链接带好几遍（「[分享] Jira 链接 链接 url: 链接」）：只留第一个。
+// keys 里的单号已经在行首显示了，它的 Jira 链接连同「[分享] Jira」一起去掉
+function tidyChat(text, keys = []) {
+  const seen = new Set();
+  let t = String(text || '').replace(/https?:\/\/[^\s]+/g, (u) => {
+    const k = (/\/browse\/([A-Za-z][A-Za-z0-9]*-\d+)\/?$/.exec(u) || [])[1];
+    if (seen.has(u) || (k && keys.includes(k.toUpperCase()))) return '';
+    seen.add(u);
+    return u;
+  });
+  t = t.replace(/\s*\burl:\s*(?=\n|$)/g, '').replace(/[ \t]{2,}/g, ' ').trim();
+  return keys.length ? t.replace(/^\[分享\]\s*(Jira)?\s*(?=\n|$)/, '').trim() : t;
+}
 function directMsgs(c, compact) {
   return h(
     'ul',
@@ -1992,7 +2005,7 @@ function directMsgs(c, compact) {
         null,
         h('div', { class: 'group-msg-meta' }, h('b', null, c.sender), h('span', { title: `钉钉时间 ${msgTime(m.time)}` }, dingTime(m.time)), h('span', { class: 'group-msg-tag' }, '单聊')),
         m.quote ? h('div', { class: 'group-msg-quote', title: m.quote.text }, `${m.quote.mine ? '你' : m.quote.who || '对方'}：${m.quote.text}`) : null,
-        h('div', { class: 'group-msg-text', title: compact ? m.text : null }, m.text),
+        h('div', { class: 'group-msg-text', title: compact ? m.text : null }, tidyChat(m.text)),
       ),
     ),
   );
@@ -2062,75 +2075,73 @@ function directBlock(d, compact) {
     ),
   );
 }
-// 首页最上面：判断不了是哪个需求的单聊，列出对方所在的那几个需求让你点一个
-function directUnsureBlock() {
-  const list = directUnsure();
-  if (!list.length) return null;
+// 首页最上面的两栏单聊：判断不了是哪个需求的（点一个需求），和不属于进行中需求的。
+// 样子和「test 构建」那一栏一样：一行一件事，左边是谁 / 哪个单号，中间是说了什么，右边是时间和按钮
+function chatPanel(title, sub, rows) {
+  return h('section', { class: 'chats' }, h('div', { class: 'builds-head' }, h('h2', null, title), h('span', { class: 'builds-sub' }, sub)), rows);
+}
+function chatRow(c, lead, keys, pick) {
+  const said = c.messages.map((m) => ({ m, text: tidyChat(m.text, keys).replace(/\*\*/g, '').replace(/\s*\n\s*/g, '\n') })).filter((x) => x.text || x.m.quote);
+  const times = c.messages.map((m) => `${dingTime(m.time)}（钉钉 ${msgTime(m.time)}）`).join('\n');
   return h(
-    'section',
-    { class: 'direct-unsure' },
-    h('h2', null, '单聊', h('span', { class: 'count' }, list.length)),
-    h('p', { class: 'direct-unsure-tip' }, '需求群里的人单聊你，控制台看不出是哪个需求：点一个，它就到那个需求的卡上。'),
-    list.map((c) =>
-      h(
-        'div',
-        { class: 'group-new direct-new' },
-        h(
-          'div',
-          { class: 'group-new-head' },
-          h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }),
-          h('b', null, `${c.sender} 单聊你 ${c.messages.length} 条`),
-          h('span', { class: 'group-new-btns' }, directSkipBtn(c, { msgs: msgIds(c) }, '不用管', '这几条单聊不用处理：清掉，之后对方再单聊你照样提醒')),
-        ),
-        h('div', { class: 'direct-basis' }, c.guess.basis),
-        h('div', { class: 'direct-pick' }, directPickBtns(c)),
-        directMsgs(c, false),
-      ),
+    'li',
+    { class: 'chat-row' },
+    h('div', { class: 'chat-lead' }, lead),
+    h(
+      'div',
+      { class: 'chat-said' },
+      said.length
+        ? said.map(({ m, text }) =>
+            h('p', { title: text.length > 120 ? text : null }, m.quote ? h('span', { class: 'chat-quote', title: m.quote.text }, `回「${m.quote.text.replace(/\s+/g, ' ').slice(0, 24)}」`) : null, text),
+          )
+        : h('p', { class: 'chat-none' }, '只发了链接，没说别的'),
+      pick.below || null,
+    ),
+    h(
+      'div',
+      { class: 'chat-side' },
+      h('time', { title: times }, dingTime(c.messages[0].time)),
+      pick.menu || null,
+      directSkipBtn(c, { msgs: msgIds(c) }, '不用管', '这件事不用在控制台处理：清掉，之后对方再单聊你照样提醒', 'chat-act'),
     ),
   );
 }
-
-// 首页「单聊」栏下面：写了别的单号、和进行中需求都对不上的。一个人一张卡，里面一个单号一行，各自点「不用管」或归到某个需求
+// 判断不了是哪个需求的：列出可能的几个需求让你点一个
+function directUnsureBlock() {
+  const list = directUnsure();
+  if (!list.length) return null;
+  return chatPanel(
+    '单聊',
+    `${list.length} 件看不出是哪个需求，点一个就到那个需求的卡上`,
+    h(
+      'ul',
+      { class: 'chat-list' },
+      list.map((c) => chatRow(c, h('b', null, c.sender), [], { below: h('div', { class: 'chat-pick' }, h('span', null, c.guess.basis), directPickBtns(c)) })),
+    ),
+  );
+}
+// 写了别的单号、和进行中需求都对不上的：按人分开，一个单号一行
 function directOtherBlock() {
   const list = directOther();
   if (!list.length) return null;
   const people = new Map();
   for (const c of list) people.set(c.id, [...(people.get(c.id) || []), c]);
-  return h(
-    'section',
-    { class: 'direct-unsure direct-other' },
-    h('h2', null, '不属于进行中的需求', h('span', { class: 'count' }, list.length)),
-    h('p', { class: 'direct-unsure-tip' }, '需求群里的人单聊你，写的单号和进行中的需求都对不上，所以没放到需求卡上。记下来或处理完，点「不用管」清掉。'),
-    [...people.values()].map((mine) =>
+  const keyOf = (o) => (o.url ? h('a', { class: 'mono', href: o.url, target: '_blank', rel: 'noopener', title: '打开 Jira' }, o.key) : h('span', { class: 'mono' }, o.key));
+  const menuOf = (c) => h('details', { class: 'pop-menu chat-menu' }, h('summary', { class: 'chat-act', title: '其实是某个进行中需求的事，就选那个需求' }, '归到需求'), h('div', { class: 'chat-menu-list' }, directPickBtns(c)));
+  return chatPanel(
+    '不属于进行中的需求',
+    '单聊里写的单号，和进行中的需求都对不上',
+    [...people.values()].map((mine) => [
       h(
         'div',
-        { class: 'group-new direct-new' },
-        h(
-          'div',
-          { class: 'group-new-head' },
-          h('span', { class: 'group-new-dot', 'aria-hidden': 'true' }),
-          h('b', null, `${mine[0].sender} 单聊你 ${mine.length} 件事`),
-          mine.length > 1
-            ? h('span', { class: 'group-new-btns' }, directSkipBtn(mine[0], { msgs: mine.flatMap(msgIds) }, '全部不用管', `${mine[0].sender} 的这 ${mine.length} 件都清掉，之后对方再单聊你照样提醒`))
-            : null,
-        ),
-        // 最早说的排最前，和钉钉里的顺序一样
-        [...mine].reverse().map((c) =>
-          h(
-            'div',
-            { class: 'direct-topic' },
-            h(
-              'div',
-              { class: 'direct-topic-head' },
-              h('span', { class: 'direct-topic-keys' }, c.others.map((o) => (o.url ? h('a', { href: o.url, target: '_blank', rel: 'noopener noreferrer', title: '打开 Jira' }, o.key) : h('b', null, o.key)))),
-              h('span', { class: 'group-new-btns' }, directSkipBtn(c, { msgs: msgIds(c) }, '不用管', '这件事不用在控制台处理：清掉，之后对方再单聊你照样提醒')),
-            ),
-            directMsgs(c, false),
-            h('details', { class: 'direct-move' }, h('summary', { title: '其实是某个进行中需求的事，就选那个需求' }, '归到某个需求'), h('div', { class: 'direct-pick' }, directPickBtns(c))),
-          ),
-        ),
+        { class: 'chat-who' },
+        h('b', null, mine[0].sender),
+        h('span', null, `${mine.length} 件`),
+        mine.length > 1 ? directSkipBtn(mine[0], { msgs: mine.flatMap(msgIds) }, '全部不用管', `${mine[0].sender} 的这 ${mine.length} 件都清掉，之后对方再单聊你照样提醒`, 'chat-act') : null,
       ),
-    ),
+      // 最早说的排最前，和钉钉里的顺序一样
+      h('ul', { class: 'chat-list' }, [...mine].reverse().map((c) => chatRow(c, c.others.map(keyOf), c.others.map((o) => o.key), { menu: menuOf(c) }))),
+    ]),
   );
 }
 
@@ -2970,7 +2981,7 @@ window.addEventListener('mpd-native', (e) => {
   else if (d.type === 'shell-update-failed') showNotice('shell', 'warn', [h('span', null, '重新打包失败，客户端没动。'), h('pre', { class: 'notice-log' }, d.text || '')], 0);
 });
 
-// 顶栏的两个小弹出框：点外面就收起
+// 小弹出框（顶栏两个、单聊的「归到需求」）：点外面就收起
 document.addEventListener('click', (e) => {
   // diff 弹层是从弹出框里点开的，点它不算点外面
   if (e.target.closest?.('.diff-overlay')) return;
